@@ -1,0 +1,113 @@
+# Veil — Software Architecture
+
+**Version:** 0.1  
+**Status:** Draft
+
+## Contents
+
+1. [Overview](#1-overview)
+2. [System Architecture](#2-system-architecture)
+3. [Component Responsibilities](#3-component-responsibilities)
+4. [Communication & Data Flow](#4-communication--data-flow)
+5. [Key Architectural Decisions](#5-key-architectural-decisions)
+6. [Constraints & Security Boundaries](#6-constraints--security-boundaries)
+
+## 1. Overview
+
+Veil is a client–server messenger for two-party encrypted communication. A browser client handles the user interface, cryptographic operations, and local message history. A modular monolithic backend coordinates users, chats, key-exchange messages, and asynchronous delivery of ciphertext fragments without needing message plaintext or client session secrets.
+
+The initial design uses React, TypeScript, and Vite for the client; Node.js, NestJS, and TypeScript for the backend; RabbitMQ for asynchronous delivery; PostgreSQL for server-side metadata; and IndexedDB for local history. An independent TypeScript package contains the cryptographic core. The repository is a pnpm workspace monorepo, with layered modules and selected Clean/Hexagonal principles at dependency boundaries.
+
+## 2. System Architecture
+
+```mermaid
+flowchart LR
+    subgraph CA["Web Client A"]
+        A["React UI"] <--> AC["Client crypto / Web Workers"]
+        A <--> AI[(IndexedDB)]
+    end
+    subgraph CB["Web Client B"]
+        B["React UI"] <--> BC["Client crypto / Web Workers"]
+        B <--> BI[(IndexedDB)]
+    end
+    A <-->|"REST / WebSocket"| S["Backend Server / Node.js / NestJS"]
+    B <-->|"REST / WebSocket"| S
+    S <-->|"server-side producer / consumer"| Q[(RabbitMQ)]
+    S <-->|"accounts, contacts, chat metadata"| P[(PostgreSQL)]
+```
+
+Clients communicate with the backend only; the backend owns both RabbitMQ connections. The diagram shows logical responsibilities, not a deployment or process layout.
+
+## 3. Component Responsibilities
+
+| Component | Responsibility |
+| --- | --- |
+| Web Client | Presents authentication, contacts, chats, and transfer progress; coordinates local encryption, decryption, and history. |
+| Backend Server | Exposes REST and WebSocket interfaces; manages accounts, contacts, and chat state; relays public key-exchange values and ciphertext fragments; runs the broker producer and consumer. It does not need plaintext or client session secrets. |
+| Cryptographic Core | Independent TypeScript package for the in-project RC5, RC6, Diffie–Hellman, and required cipher operations. It has no dependency on React, NestJS, or persistence products. |
+| RabbitMQ | Carries ciphertext fragments between server-side producer and consumer. |
+| PostgreSQL | Stores server-side account, contact, and chat metadata, including password hashes where required; it is not the client message-history store. |
+| IndexedDB | Stores each client's sent and received message history locally. |
+| Web Workers | Run suitable client-side cryptographic or transfer work away from the UI thread where practical. |
+
+Within the modular monolith, account, contact, chat, key-exchange coordination, and delivery responsibilities can remain separate modules. Domain and application logic should depend on interfaces where external services or storage are involved; adapters connect those interfaces to NestJS, RabbitMQ, and PostgreSQL. Exact package boundaries remain implementation decisions.
+
+## 4. Communication & Data Flow
+
+### 4.1 Session Key Establishment
+
+1. Two clients initiate key establishment for a secret chat.
+2. The backend relays the clients' public Diffie–Hellman exchange values; it does not receive private values or the derived secret.
+3. Each client independently computes the shared secret.
+4. Each client obtains matching local key material for encryption and decryption. The derivation and lifecycle are still to be specified.
+
+This describes the server-mediated protocol required by [REQ-020](requirements.md#req-020) and [REQ-021](requirements.md#req-021). The wording of REQ-021 about “distributing the session key” needs clarification: the approved boundary is to relay public exchange values, while clients derive the secret locally. Diffie–Hellman parameters, validation, derivation, and key lifecycle remain open in [OQ-003](requirements.md#oq-003) and [OQ-004](requirements.md#oq-004). Peer authentication and the threat model remain open in [OQ-016](requirements.md#oq-016).
+
+### 4.2 Encrypted Message Transfer
+
+1. The sender prepares text or file data and encrypts it locally using the chat's session key.
+2. The client divides the resulting ciphertext into transport fragments as appropriate.
+3. The client sends those fragments to the backend through the client–server interface.
+4. A producer in the backend publishes ciphertext fragments to RabbitMQ.
+5. A consumer in the backend retrieves the fragments.
+6. The backend forwards them to the recipient client.
+7. The recipient processes the fragments and decrypts the data locally, then stores the message in local history.
+8. Once a fragment is delivered, the system removes it from server-controlled and broker-controlled retained storage as required by [REQ-028](requirements.md#req-028).
+
+The fragment format, delivery boundary, acknowledgments, retries, ordering, reconnect behavior, and cancellation semantics are future decisions ([OQ-010](requirements.md#oq-010), [OQ-011](requirements.md#oq-011), [OQ-015](requirements.md#oq-015)). This workflow does not assume a particular queue topology or transport endpoint.
+
+## 5. Key Architectural Decisions
+
+| Decision | Choice | Rationale |
+| --- | --- | --- |
+| System shape | Client–server | Centralizes coordination while keeping cryptographic work on clients. |
+| Backend organization | Modular monolith | Keeps related server functions deployable together with explicit module boundaries. |
+| Client stack | React + TypeScript + Vite | Supports a browser UI and typed client code. |
+| Backend stack | Node.js + NestJS + TypeScript | Provides modules for organizing server features and supports REST and WebSocket interfaces. |
+| Internal structure | Layered modules with selected Clean/Hexagonal principles | Separates core behavior from transport and storage adapters. |
+| Cryptographic core | Independent TypeScript package | Keeps algorithm code reusable and free of framework dependencies. |
+| Repository | pnpm workspace monorepo | Coordinates shared packages and applications in one repository. |
+| Client–server communication | REST API + WebSocket | Supports request/response actions and live events. |
+| Asynchronous delivery | RabbitMQ | Decouples server-side publication and consumption of ciphertext fragments. |
+| Server storage | PostgreSQL | Stores server-owned account and chat metadata. |
+| Client storage | IndexedDB | Keeps message history in the browser client. |
+| Background processing | Web Workers where appropriate | Avoids blocking the UI during suitable client-side work. |
+| Architecture records | Lightweight C4-style views and ADRs | Keeps structural views concise and preserves significant decisions over time. |
+
+## 6. Constraints & Security Boundaries
+
+**SRS requirements:**
+
+- RC5 and RC6, and Diffie–Hellman, must be implemented within the project rather than delegated to ready-made implementations ([REQ-087](requirements.md#req-087), [REQ-088](requirements.md#req-088)).
+- Outgoing data is encrypted on the client, and incoming data is decrypted there ([REQ-045](requirements.md#req-045), [REQ-060](requirements.md#req-060)).
+- The broker receives ciphertext fragments, with its producer and consumer in the server application ([REQ-025](requirements.md#req-025)–[REQ-027](requirements.md#req-027)). Delivered fragments must not remain in controlled storage ([REQ-028](requirements.md#req-028)); the exact delivery boundary is open in [OQ-010](requirements.md#oq-010).
+- Sent and received messages must be stored in a client-side database ([REQ-068](requirements.md#req-068), [REQ-069](requirements.md#req-069)). Parallel encryption is required where feasible ([REQ-046](requirements.md#req-046)).
+
+**Approved architectural choices:**
+
+- Client session secrets and message plaintext stay outside the backend and RabbitMQ. The backend relays public exchange values and ciphertext; IndexedDB is the chosen local history store.
+- Web Workers are used where practical for suitable client-side operations. PostgreSQL holds server-owned metadata, not the client's message history.
+
+Unauthenticated Diffie–Hellman alone does not protect against an active man-in-the-middle attack. This document does not claim peer authentication, authenticated encryption, or production-grade security; these depend on decisions still open in [OQ-016](requirements.md#oq-016).
+
+The SRS still lists the platform and technology choices as open in [OQ-013](requirements.md#oq-013). This document records the subsequently approved initial choices; the SRS can be reconciled separately. Significant later decisions should be recorded in [ADRs](decisions/README.md) and reflected here when accepted.
