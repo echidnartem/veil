@@ -16,7 +16,7 @@
 
 Veil is a client–server messenger for two-party encrypted communication. A browser client handles the user interface, cryptographic operations, and local message history. A modular monolithic backend coordinates users, chats, key-exchange messages, and asynchronous delivery of ciphertext fragments without needing message plaintext or client session secrets.
 
-The initial design uses React, TypeScript, and Vite for the client; Node.js, NestJS, and TypeScript for the backend; RabbitMQ for asynchronous delivery; PostgreSQL for server-side metadata; and IndexedDB for local history. An independent TypeScript package contains the cryptographic core. The repository is a pnpm workspace monorepo, with layered modules and selected Clean/Hexagonal principles at dependency boundaries.
+The initial design uses React, TypeScript, and Vite for the client; Node.js, NestJS, and TypeScript for the backend; RabbitMQ for asynchronous delivery; PostgreSQL for server-side metadata; and IndexedDB for local history. An independent TypeScript package contains the cryptographic core. The repository is a pnpm workspace monorepo. The backend uses layered modules and selected Clean/Hexagonal principles at dependency boundaries.
 
 ## 2. System Architecture
 
@@ -52,6 +52,25 @@ Clients communicate with the backend only; the backend owns both RabbitMQ connec
 
 Within the modular monolith, account, contact, chat, key-exchange coordination, and delivery responsibilities can remain separate modules. Domain and application logic should depend on interfaces where external services or storage are involved; adapters connect those interfaces to NestJS, RabbitMQ, and PostgreSQL. Exact package boundaries remain implementation decisions.
 
+The planned pnpm workspace groups deployable applications under `apps/` and independent libraries under `packages/`.
+
+```text
+veil/
+├── apps/
+│   ├── client/       # React and Vite browser client
+│   └── server/       # NestJS backend
+├── packages/
+│   └── crypto/       # TypeScript cryptographic core and its tests
+├── docs/
+│   └── decisions/   # Architecture decision records
+├── package.json
+└── pnpm-workspace.yaml
+```
+
+Feature-Sliced Design (FSD) is the proposed approach for organizing client code. Layers and slices will be added as screens and features are implemented.
+
+The browser client depends on `packages/crypto`. Web Worker entry points and IndexedDB access belong in `apps/client`. The crypto package has no application dependencies and can be tested independently. The server coordinates key exchange and delivers ciphertext without importing the crypto package.
+
 ## 4. Communication & Data Flow
 
 ### 4.1 Session Key Establishment
@@ -84,7 +103,7 @@ The fragment format, delivery boundary, acknowledgments, retries, ordering, reco
 | Backend organization | Modular monolith | Keeps related server functions deployable together with explicit module boundaries. |
 | Client stack | React + TypeScript + Vite | Supports a browser UI and typed client code. |
 | Backend stack | Node.js + NestJS + TypeScript | Provides modules for organizing server features and supports REST and WebSocket interfaces. |
-| Internal structure | Layered modules with selected Clean/Hexagonal principles | Separates core behavior from transport and storage adapters. |
+| Backend internal structure | Layered modules with selected Clean/Hexagonal principles | Separates core behavior from transport and storage adapters. |
 | Cryptographic core | Independent TypeScript package | Keeps algorithm code reusable and free of framework dependencies. |
 | Repository | pnpm workspace monorepo | Coordinates shared packages and applications in one repository. |
 | Client–server communication | REST API + WebSocket | Supports request/response actions and live events. |
