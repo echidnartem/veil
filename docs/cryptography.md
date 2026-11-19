@@ -8,12 +8,13 @@
 1. [Overview](#1-overview)
 2. [Parameters and defaults](#2-parameters-and-defaults)
 3. [Algorithm specification](#3-algorithm-specification)
+4. [Common block cipher interface](#4-common-block-cipher-interface)
 
 ## 1. Overview
 
 Ronald Rivest introduced RC5 in 1994. Its design uses three operations on machine words: addition, XOR, and rotations whose distance depends on the data. RC6 extended RC5 in 1998 for the AES competition and later became a finalist. It works on four registers instead of two and adds integer multiplication to mix each word before using it to determine a rotation distance.
 
-Veil uses the two ciphers to study how symmetric algorithms evolve. RC5 exposes the basic design in a few operations, and RC6 shows how a wider block and an extra mixing step change that design. This draft describes the planned TypeScript implementation of the block ciphers. The common interface is tracked in [OQ-002](requirements.md#oq-002).
+Veil uses the two ciphers to study how symmetric algorithms evolve. RC5 exposes the basic design in a few operations, and RC6 shows how a wider block and an extra mixing step change that design. This draft describes the planned TypeScript implementation of the block ciphers.
 
 ## 2. Parameters and defaults
 
@@ -36,7 +37,9 @@ These are defaults for comparing the ciphers. Security also depends on the mode,
 | `r` | Integer from `12` to `32` | The lower end admits historical RC5 fixtures. The upper bound keeps round work and key schedule size predictable. Profiles below 20 rounds are intended for compatibility tests and experiments. |
 | `b` | Integer from `16` to `32` | This allows keys from 128 to 256 bits. The key input must contain exactly `b` bytes. |
 
-These ranges are Veil's proposed limits for [OQ-001](requirements.md#oq-001). Validate the profile before key expansion. A block operation takes exactly $2w/8$ bytes for RC5 or $4w/8$ bytes for RC6. Read and write each word in little-endian order.
+The core accepts the custom profiles in the table. Chats initially use only the two default profiles, so the cipher selection identifies a fixed set of parameters for both clients. Validate the profile before key expansion. Each RC5 block contains two words, and each RC6 block contains four. With the default 32-bit words, that is 8 bytes for RC5 and 16 bytes for RC6.
+
+Read key and input bytes into words in little-endian order and use the same order when writing output words. The first byte in each word is the least significant. For example, the bytes `01 02 03 04` form the 32-bit word `0x04030201`. This follows the cipher specifications and makes the results independent of the host byte order.
 
 ## 3. Algorithm specification
 
@@ -46,41 +49,41 @@ Let $M=2^w$. Word addition, subtraction, and multiplication are modulo $M$, and 
 
 RC5 and RC6 use the same expansion procedure with different lengths $t$ for the subkey array. RC5 uses $t=2r+2$. RC6 uses $t=2r+4$ to accommodate whitening at both ends.
 
-1. Let $u=w/8$ and $c=\lceil b/u\rceil$. Pack the key bytes into $c$ little-endian words $L$. Treat missing bytes in the last word as zero.
+**1. Pack the key into words.** Let $u$ be the number of bytes per word ($w$ divided by 8), and let $c$ be the number of words needed to hold the key, rounded up. For this step, extend $K$ to $cu$ bytes by appending zeros. Pack the bytes into $c$ little-endian words $L$.
 
-   $$
-   L[j] = \sum_{\substack{0\le k<u\\ ju+k<b}} K[ju+k]\,2^{8k},
-   \qquad 0\le j<c.
-   $$
+```math
+L[j] = \sum_{k=0}^{u-1} K[ju+k]\,2^{8k}
+```
 
-2. Initialize $S$ using two odd constants. Here $\operatorname{odd}(x)$ is the nearest odd integer to $x$, $e$ is the base of the natural logarithm, and $\varphi=(1+\sqrt{5})/2$.
+Here $j$ runs from 0 to $c-1$. Byte $k$ within a word contributes at bit offset $8k$.
 
-   $$
-   P_w=\operatorname{odd}((e-2)2^w),\qquad
-   Q_w=\operatorname{odd}((\varphi-1)2^w).
-   $$
+**2. Initialize the subkey array.** Let $O(x)$ be the nearest odd integer to $x$. Here $e$ is the base of the natural logarithm and $\varphi=(1+\sqrt{5})/2$.
 
-   $$
-   S[0]=P_w,\qquad S[i]=S[i-1]+Q_w,\qquad 1\le i<t.
-   $$
+```math
+P_w=O((e-2)2^w),\qquad Q_w=O((\varphi-1)2^w).
+```
 
-   | `w` | $P_w$ | $Q_w$ |
-   | ---: | --- | --- |
-   | 32 | `0xb7e15163` | `0x9e3779b9` |
-   | 64 | `0xb7e151628aed2a6b` | `0x9e3779b97f4a7c15` |
+```math
+S[0]=P_w,\qquad S[i]=S[i-1]+Q_w,\qquad 1\le i<t.
+```
 
-   Use the hexadecimal constants directly because JavaScript floating-point arithmetic cannot represent the 64-bit values exactly.
+| `w` | $P_w$ | $Q_w$ |
+| ---: | --- | --- |
+| 32 | `0xb7e15163` | `0x9e3779b9` |
+| 64 | `0xb7e151628aed2a6b` | `0x9e3779b97f4a7c15` |
 
-3. Set $A=B=i=j=0$. Repeat the following updates in order $3\max(t,c)$ times. The second update uses the new value of $A$ and the previous value of $B$.
+Use the hexadecimal constants directly because JavaScript floating-point arithmetic cannot represent the 64-bit values exactly.
 
-   $$
-   \begin{aligned}
-   A &\gets S[i]\gets (S[i]+A+B)\lll 3,\\
-   B &\gets L[j]\gets (L[j]+A+B)\lll(A+B),\\
-   i &\gets (i+1)\bmod t,\\
-   j &\gets (j+1)\bmod c.
-   \end{aligned}
-   $$
+**3. Mix the key into the subkeys.** Set $A=B=i=j=0$. Repeat the following updates in order $3\max(t,c)$ times. The second update uses the new value of $A$ and the previous value of $B$.
+
+```math
+\begin{aligned}
+A &\gets S[i]\gets (S[i]+A+B)\lll 3,\\
+B &\gets L[j]\gets (L[j]+A+B)\lll(A+B),\\
+i &\gets (i+1)\bmod t,\\
+j &\gets (j+1)\bmod c.
+\end{aligned}
+```
 
 ### RC5
 
@@ -145,3 +148,34 @@ Subtract $S[0]$ from $B$ and $S[1]$ from $D$, then write the plaintext words in 
 
 - Ronald L. Rivest, *The RC5 Encryption Algorithm*, 1994. See also [RFC 2040](https://www.rfc-editor.org/rfc/rfc2040) for the RC5 specification and test vectors.
 - Ronald L. Rivest, M. J. B. Robshaw, R. Sidney, and Y. L. Yin, *The RC6 Block Cipher*, 1998. See also [NIST's AES development history](https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/archived-crypto-projects/aes-development).
+
+## 4. Common block cipher interface
+
+Both ciphers implement the same synchronous byte interface. A mode reads `blockSize` in bytes and can use either cipher through the same methods.
+
+```ts
+type CipherId = 'rc5' | 'rc6';
+
+interface CipherProfile {
+  readonly w: 32 | 64;
+  readonly r: number;
+  readonly b: number;
+}
+
+interface BlockCipher {
+  readonly blockSize: number;
+  encryptBlock(block: Uint8Array): Uint8Array;
+  decryptBlock(block: Uint8Array): Uint8Array;
+}
+
+declare function createBlockCipher(
+  algorithm: CipherId,
+  key: Uint8Array,
+  profile?: CipherProfile,
+): BlockCipher;
+```
+
+- The factory uses the selected cipher's default profile when `profile` is omitted. It validates the profile and requires exactly `b` key bytes. It expands the key once per instance and keeps the resulting subkeys private. It does not modify or retain the caller's key buffer.
+- Each block method accepts exactly `blockSize` bytes and returns a new `Uint8Array` of the same length. The input block remains unchanged.
+- An unsupported cipher ID, an invalid profile value, or an incorrect key or block length throws `RangeError`.
+- The message layer handles IVs, modes, and padding. The block cipher needs only the key, profile, and block bytes.
