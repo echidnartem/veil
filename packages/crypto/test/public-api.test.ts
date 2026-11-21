@@ -8,8 +8,8 @@ const profiles = {
 } satisfies Record<CipherId, CipherProfile>;
 
 const block = new Uint8Array(cipher.blockSize);
-const encrypted: Uint8Array = cipher.encryptBlock(block);
-const decrypted: Uint8Array = cipher.decryptBlock(encrypted);
+const encrypted: Uint8Array<ArrayBuffer> = cipher.encryptBlock(block);
+const decrypted: Uint8Array<ArrayBuffer> = cipher.decryptBlock(encrypted);
 
 // @ts-expect-error Block operations require bytes.
 cipher.encryptBlock('plaintext');

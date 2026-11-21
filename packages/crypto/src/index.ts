@@ -1,3 +1,5 @@
+export { createRc5 } from './rc5.js';
+
 export type CipherId = 'rc5' | 'rc6';
 
 export interface CipherProfile {
@@ -8,6 +10,6 @@ export interface CipherProfile {
 
 export interface BlockCipher {
   readonly blockSize: number;
-  encryptBlock(block: Uint8Array): Uint8Array;
-  decryptBlock(block: Uint8Array): Uint8Array;
+  encryptBlock(block: Uint8Array): Uint8Array<ArrayBuffer>;
+  decryptBlock(block: Uint8Array): Uint8Array<ArrayBuffer>;
 }

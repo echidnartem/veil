@@ -6,10 +6,10 @@ See the [Software Requirements Specification](docs/requirements.md) for technica
 
 ## Development
 
-Use Node.js 22 or later and the pnpm version pinned in `package.json`. From the repository root:
+Use Node.js 22.13 or later and the pnpm version pinned in `package.json`. From the repository root:
 
 ```sh
 pnpm install
 pnpm --filter @veil/crypto typecheck
-pnpm --filter @veil/crypto test
+pnpm test
 ```

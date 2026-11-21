@@ -4,12 +4,14 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./src/index.ts"
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
     }
   },
   "scripts": {
+    "build": "tsc --project tsconfig.build.json",
     "typecheck": "tsc --project tsconfig.json",
-    "test": "tsc --project tsconfig.test.json"
+    "test": "tsc --project tsconfig.test.json && pnpm run build && node --test \"test/*.test.mjs\""
   },
   "devDependencies": {
     "typescript": "5.9.3"

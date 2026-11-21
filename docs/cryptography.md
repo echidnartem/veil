@@ -164,8 +164,8 @@ interface CipherProfile {
 
 interface BlockCipher {
   readonly blockSize: number;
-  encryptBlock(block: Uint8Array): Uint8Array;
-  decryptBlock(block: Uint8Array): Uint8Array;
+  encryptBlock(block: Uint8Array): Uint8Array<ArrayBuffer>;
+  decryptBlock(block: Uint8Array): Uint8Array<ArrayBuffer>;
 }
 
 declare function createBlockCipher(
