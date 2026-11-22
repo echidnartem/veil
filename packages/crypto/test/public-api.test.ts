@@ -1,11 +1,16 @@
-import type { BlockCipher, CipherId, CipherProfile } from '@veil/crypto';
-
-declare const cipher: BlockCipher;
+import { createBlockCipher, type BlockCipher, type CipherId, type CipherProfile } from '@veil/crypto';
 
 const profiles = {
   rc5: { w: 32, r: 20, b: 16 },
   rc6: { w: 32, r: 20, b: 16 },
 } satisfies Record<CipherId, CipherProfile>;
+
+const key = new Uint8Array(profiles.rc5.b);
+const cipher: BlockCipher = createBlockCipher('rc5', key, profiles.rc5);
+createBlockCipher('rc6', key);
+
+// @ts-expect-error Only supported cipher IDs are accepted.
+createBlockCipher('aes', key);
 
 const block = new Uint8Array(cipher.blockSize);
 const encrypted: Uint8Array<ArrayBuffer> = cipher.encryptBlock(block);
