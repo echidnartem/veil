@@ -1,4 +1,5 @@
 export { createRc5 } from './rc5.js';
+export { createRc6 } from './rc6.js';
 
 export type CipherId = 'rc5' | 'rc6';
 

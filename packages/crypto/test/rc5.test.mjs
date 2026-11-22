@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createRc5 } from '@veil/crypto';
-
-function fromHex(hex) {
-  return Uint8Array.from(hex.match(/../g), (byte) => Number.parseInt(byte, 16));
-}
+import { fromHex, testBlockCipherVectors } from './block-cipher-vectors.mjs';
 
 const vectors = [
   // https://datatracker.ietf.org/doc/html/draft-krovetz-rc6-rc5-vectors-00#section-4
@@ -34,38 +31,7 @@ const vectors = [
   },
 ];
 
-for (const { name, profile, key, plaintext, ciphertext } of vectors) {
-  test(`${name} matches the reference vector in both directions`, () => {
-    const cipher = createRc5(fromHex(key), profile);
-    const input = fromHex(plaintext);
-    const expected = fromHex(ciphertext);
-
-    assert.equal(cipher.blockSize, input.length);
-    assert.deepEqual(cipher.encryptBlock(input), expected);
-    assert.deepEqual(cipher.decryptBlock(expected), input);
-  });
-}
-
-test('RC5 uses only the bytes in a view and leaves the caller buffers unchanged', () => {
-  const { key, plaintext, ciphertext } = vectors[0];
-  const keyBuffer = fromHex(`ff${key}ee`);
-  const keyView = keyBuffer.subarray(1, -1);
-  const cipher = createRc5(keyView);
-  assert.deepEqual(keyBuffer, fromHex(`ff${key}ee`));
-  keyView.fill(0);
-
-  const inputBuffer = fromHex(`ff${plaintext}ee`);
-  const output = cipher.encryptBlock(inputBuffer.subarray(1, -1));
-  assert.deepEqual(output, fromHex(ciphertext));
-  assert.notEqual(output.buffer, inputBuffer.buffer);
-  assert.deepEqual(inputBuffer, fromHex(`ff${plaintext}ee`));
-
-  const ciphertextBuffer = fromHex(`ff${ciphertext}ee`);
-  const recovered = cipher.decryptBlock(ciphertextBuffer.subarray(1, -1));
-  assert.deepEqual(recovered, fromHex(plaintext));
-  assert.notEqual(recovered.buffer, ciphertextBuffer.buffer);
-  assert.deepEqual(ciphertextBuffer, fromHex(`ff${ciphertext}ee`));
-});
+testBlockCipherVectors(createRc5, vectors);
 
 test('RC5 zero extends a partial word in the key schedule', () => {
   const key = fromHex('000102030405060708090a0b0c0d0e0ff1');
