@@ -9,6 +9,7 @@
 2. [Parameters and defaults](#2-parameters-and-defaults)
 3. [Algorithm specification](#3-algorithm-specification)
 4. [Common block cipher interface](#4-common-block-cipher-interface)
+5. [Padding](#5-padding)
 
 ## 1. Overview
 
@@ -179,3 +180,18 @@ declare function createBlockCipher(
 - Each block method accepts exactly `blockSize` bytes and returns a new `Uint8Array` of the same length. The input block remains unchanged.
 - An unsupported cipher ID, an invalid profile value, or an incorrect key or block length throws `RangeError`.
 - The message layer handles IVs, modes, and padding. The block cipher needs only the key, profile, and block bytes.
+
+## 5. Padding
+
+Use `pad(data, blockSize, scheme)` before encryption and `unpad(data, blockSize, scheme)` after decryption when the selected mode uses padding. Pass the cipher's block size in bytes. Both functions return fresh byte arrays and throw `RangeError` for invalid block sizes, unknown schemes, or detectable malformed padding. The supported mode and padding combinations are tracked in [OQ-007](requirements.md#oq-007).
+
+| Scheme | ID | Bytes appended |
+| --- | --- | --- |
+| Zeros | `zeros` | Zero bytes up to the next block boundary. Aligned and empty inputs stay the same length. |
+| ANSI X.923 | `ansi-x923` | Zero bytes followed by one byte containing the total padding length. |
+| PKCS7 | `pkcs7` | Every padding byte contains the total padding length. |
+| ISO 10126 | `iso10126` | Random bytes from Web Crypto followed by one byte containing the total padding length. |
+
+The three schemes with a length byte add a full block when the input is already aligned, including empty input. ISO 10126 validates the length byte because the preceding padding bytes can have any value. A valid padding pattern does not establish message integrity.
+
+**Recovering the original length with Zeros.** The message layer records the unpadded byte length of the entire frame, including its header, in a header field before encryption. After decrypting, it reads that field before removing padding and calls `unpad(data, blockSize, 'zeros', originalLength)`. The core checks that the supplied length is consistent with the block boundary and that every byte after it is zero. Zero bytes within the declared length remain part of the message. The header encoding is a message format detail.
