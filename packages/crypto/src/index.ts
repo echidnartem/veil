@@ -2,6 +2,7 @@ import { createRc5 } from './rc5.js';
 import { createRc6 } from './rc6.js';
 
 export { createRc5, createRc6 };
+export { encryptMode, decryptMode, type ModeId } from './modes.js';
 export { pad, unpad, type PaddingScheme } from './padding.js';
 
 export type CipherId = 'rc5' | 'rc6';

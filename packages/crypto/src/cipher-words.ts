@@ -68,10 +68,10 @@ export function validateProfile(algorithm: string, key: Uint8Array, profile: Cip
   if (w !== 32 && w !== 64) {
     throw new RangeError(`${algorithm} word size must be 32 or 64 bits`);
   }
-  if (!Number.isInteger(r) || r < 12 || r > 32) {
+  if (!Number.isSafeInteger(r) || r < 12 || r > 32) {
     throw new RangeError(`${algorithm} round count must be an integer from 12 to 32`);
   }
-  if (!Number.isInteger(b) || b < 16 || b > 32) {
+  if (!Number.isSafeInteger(b) || b < 16 || b > 32) {
     throw new RangeError(`${algorithm} key size must be an integer from 16 to 32 bytes`);
   }
   if (key.length !== b) {

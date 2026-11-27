@@ -1,7 +1,7 @@
 export type PaddingScheme = 'zeros' | 'ansi-x923' | 'pkcs7' | 'iso10126';
 
 function validateParameters(blockSize: number, scheme: PaddingScheme): void {
-  if (!Number.isInteger(blockSize) || blockSize < 1 || blockSize > 255) {
+  if (!Number.isSafeInteger(blockSize) || blockSize < 1 || blockSize > 255) {
     throw new RangeError('Padding block size must be an integer from 1 to 255 bytes');
   }
   if (scheme !== 'zeros' && scheme !== 'ansi-x923' && scheme !== 'pkcs7' && scheme !== 'iso10126') {

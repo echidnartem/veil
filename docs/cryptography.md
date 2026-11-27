@@ -10,6 +10,7 @@
 3. [Algorithm specification](#3-algorithm-specification)
 4. [Common block cipher interface](#4-common-block-cipher-interface)
 5. [Padding](#5-padding)
+6. [Block cipher modes](#6-block-cipher-modes)
 
 ## 1. Overview
 
@@ -195,3 +196,22 @@ Use `pad(data, blockSize, scheme)` before encryption and `unpad(data, blockSize,
 The three schemes with a length byte add a full block when the input is already aligned, including empty input. ISO 10126 validates the length byte because the preceding padding bytes can have any value. A valid padding pattern does not establish message integrity.
 
 **Recovering the original length with Zeros.** The message layer records the unpadded byte length of the entire frame, including its header, in a header field before encryption. After decrypting, it reads that field before removing padding and calls `unpad(data, blockSize, 'zeros', originalLength)`. The core checks that the supplied length is consistent with the block boundary and that every byte after it is zero. Zero bytes within the declared length remain part of the message. The header encoding is a message format detail.
+
+## 6. Block cipher modes
+
+Use `encryptMode(mode, cipher, data, iv?)` and `decryptMode(mode, cipher, data, iv?)` with any `BlockCipher`. Each call processes a whole byte array and returns a new array of the same length. The message layer applies padding separately when needed. Invalid mode IDs, IV lengths, block alignment, and counter overflow raise `RangeError`.
+
+| Mode | Input | IV or initial counter block |
+| --- | --- | --- |
+| ECB | Complete blocks | Omit the IV. |
+| CBC | Complete blocks | One block. Generate a fresh, unpredictable IV per message. |
+| PCBC | Complete blocks | One block. Generate a fresh, unpredictable IV per message. |
+| CFB | Partial final segment allowed | One block. Generate a fresh, unpredictable IV per message. The segment size equals the cipher's block size. |
+| OFB | Partial final block allowed | One block. Use a unique IV for each message under the same key. |
+| CTR | Partial final block allowed | One block containing a nonce prefix and a 32-bit counter suffix. |
+
+PCBC starts with the IV as feedback and uses the XOR of the previous plaintext and ciphertext blocks as feedback for subsequent blocks. For CFB, OFB, and CTR, a partial final block uses only the corresponding leading bytes of the encrypted feedback or counter block. See [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final) for ECB, CBC, CFB, OFB, and CTR.
+
+**CTR counter layout.** The final four bytes hold an unsigned big-endian counter. The remaining bytes are a fixed nonce prefix. The first block uses the supplied counter value and each subsequent block increments only that suffix. The core rejects an input that would require the counter to wrap. The client must allocate a unique nonce prefix for each message under the same key, including across both directions if they share a key.
+
+The client supplies the IV or initial counter block and sends those bytes alongside the ciphertext. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext. The exact wire encoding and Random Delta parameters remain open.
