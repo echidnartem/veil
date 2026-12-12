@@ -98,3 +98,50 @@ test('all six modes work with both Veil ciphers and use their block size', () =>
 test('unknown modes are rejected', () => {
   assert.throws(() => encryptMode('unknown', aes, plaintext, iv), RangeError);
 });
+
+test('Random Delta matches the AES fixture across modular wrap and a partial block', () => {
+  // AES inputs: fffffffffffffffe || 0000000000000007, then 0000000000000005 || 0000000000000007.
+  const rdIv = fromHex('fffffffffffffffe0000000000000007');
+  const expected = fromHex('6757940f1c9d0f8565e2d25eb391a4cb6745a7fb87010b250c');
+  const input = plaintext.subarray(0, expected.length);
+  const cipher = {
+    ...aes,
+    decryptBlock() { assert.fail('Random Delta should use only encryptBlock'); },
+  };
+  assert.deepEqual(encryptMode('random-delta', cipher, input, rdIv), expected);
+  assert.deepEqual(decryptMode('random-delta', cipher, expected, rdIv), input);
+  assert.deepEqual(rdIv, fromHex('fffffffffffffffe0000000000000007'));
+});
+
+test('Random Delta rejects invalid IVs and supports empty and partial inputs on both Veil ciphers', () => {
+  for (const id of ['rc5', 'rc6']) {
+    const cipher = createBlockCipher(id, key);
+    const { blockSize } = cipher;
+    const rdIv = new Uint8Array(blockSize);
+    rdIv[blockSize - 1] = 7;
+    const data = plaintext.subarray(0, blockSize + 1);
+    const encrypted = encryptMode('random-delta', cipher, data, rdIv);
+    assert.deepEqual(decryptMode('random-delta', cipher, encrypted, rdIv), data);
+
+    for (const transform of [encryptMode, decryptMode]) {
+      assert.deepEqual(transform('random-delta', cipher, new Uint8Array(), rdIv), new Uint8Array());
+      assert.throws(() => transform('random-delta', cipher, data), RangeError);
+      assert.throws(() => transform('random-delta', cipher, data, rdIv.subarray(1)), RangeError);
+      assert.throws(() => transform('random-delta', cipher, data, new Uint8Array(blockSize)), /odd/);
+      assert.throws(() => transform('random-delta', cipher, data, rdIv.map(() => 2)), /odd/);
+    }
+  }
+});
+
+test('Random Delta rejects counter reuse after a full cycle', () => {
+  const cipher = { blockSize: 2, encryptBlock: (block) => block.slice() };
+  const rdIv = Uint8Array.of(10, 7);
+  const encrypted = encryptMode('random-delta', cipher, new Uint8Array(512), rdIv);
+  assert.deepEqual(encrypted.subarray(0, 10), Uint8Array.of(10, 7, 17, 7, 24, 7, 31, 7, 38, 7));
+  assert.equal(new Set(encrypted.filter((_, i) => i % 2 === 0)).size, 256);
+  assert.throws(() => encryptMode('random-delta', cipher, new Uint8Array(513), rdIv), /repeat/);
+  assert.throws(
+    () => encryptMode('random-delta', { ...cipher, blockSize: 3 }, new Uint8Array(), new Uint8Array(3)),
+    /equal byte halves/,
+  );
+});

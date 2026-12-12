@@ -209,9 +209,26 @@ Use `encryptMode(mode, cipher, data, iv?)` and `decryptMode(mode, cipher, data, 
 | CFB | Partial final segment allowed | One block. Generate a fresh, unpredictable IV per message. The segment size equals the cipher's block size. |
 | OFB | Partial final block allowed | One block. Use a unique IV for each message under the same key. |
 | CTR | Partial final block allowed | One block containing a nonce prefix and a 32-bit counter suffix. |
+| Random Delta | Partial final block allowed | One block containing the initial counter and an odd step in two equal halves. |
 
 PCBC starts with the IV as feedback and uses the XOR of the previous plaintext and ciphertext blocks as feedback for subsequent blocks. For CFB, OFB, and CTR, a partial final block uses only the corresponding leading bytes of the encrypted feedback or counter block. See [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final) for ECB, CBC, CFB, OFB, and CTR.
 
 **CTR counter layout.** The final four bytes hold an unsigned big-endian counter. The remaining bytes are a fixed nonce prefix. The first block uses the supplied counter value and each subsequent block increments only that suffix. The core rejects an input that would require the counter to wrap. The client must allocate a unique nonce prefix for each message under the same key, including across both directions if they share a key.
 
-The client supplies the IV or initial counter block and sends those bytes alongside the ciphertext. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext. The exact wire encoding and Random Delta parameters remain open.
+The client supplies the IV or initial counter block and sends those bytes alongside the ciphertext. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext. The exact wire encoding is a message format decision.
+
+### Random Delta
+
+The IV is $I_0 \parallel \Delta$. Each half is an unsigned big-endian integer of $l$ bits, where $l$ is half the cipher block size in bits. The client supplies a random initial counter and an odd step. An odd step is coprime to $2^l$, so the sequence visits every counter value once before repeating.
+
+For block index $i$ starting at zero, define
+
+```math
+I_i = (I_0 + i\Delta) \bmod 2^l.
+```
+
+Encode $I_i$ in the first half of the cipher block and keep $\Delta$ in the second half, with both halves in the same byte order as the IV. Encryption and decryption both XOR the input with $E_K(I_i \parallel \Delta)$. For a partial final block, use only the leading bytes needed from that output. Blocks can be computed independently, and Random Delta itself requires no padding.
+
+For example, $I_0=10$ and $\Delta=7$ give counters 10, 17, 24, 31, and 38. The core permits modular wraparound and rejects more than $2^l$ blocks in one call because the next counter would repeat.
+
+Under one key, distinct steps give disjoint encoded counter blocks. Messages with the same step can overlap even when their initial counters differ. The client must prevent overlap across messages and directions. A random IV by itself does not enforce that rule. The session protocol must also keep Random Delta's cipher inputs separate from those of other counter based modes, for example by using separate keys.

@@ -1,6 +1,6 @@
 import type { BlockCipher } from './index.js';
 
-export type ModeId = 'ecb' | 'cbc' | 'pcbc' | 'cfb' | 'ofb' | 'ctr';
+export type ModeId = 'ecb' | 'cbc' | 'pcbc' | 'cfb' | 'ofb' | 'ctr' | 'random-delta';
 
 const counterBytes = 4;
 const counterLimit = 2 ** (8 * counterBytes);
@@ -62,6 +62,8 @@ function transform(
       return transformFeedback(mode, cipher, data, iv, decrypt);
     case 'ctr':
       return transformCounter(cipher, data, iv);
+    case 'random-delta':
+      return transformRandomDelta(cipher, data, iv);
     default:
       throw new RangeError('Unsupported block cipher mode');
   }
@@ -163,6 +165,43 @@ function transformCounter(cipher: BlockCipher, data: Uint8Array, iv: Uint8Array)
     const offset = index * blockSize;
     const input = data.subarray(offset, offset + blockSize);
     xorInto(output, offset, input, cipher.encryptBlock(counter));
+  }
+  return output;
+}
+
+function transformRandomDelta(cipher: BlockCipher, data: Uint8Array, iv: Uint8Array) {
+  const { blockSize } = cipher;
+  if (blockSize % 2 !== 0) {
+    throw new RangeError('Random Delta requires a block size with two equal byte halves');
+  }
+  const half = blockSize / 2;
+  const counterBlock = new Uint8Array(iv);
+  let counter = 0n;
+  let delta = 0n;
+  for (let i = 0; i < half; i++) {
+    counter = (counter << 8n) | BigInt(counterBlock[i]);
+    delta = (delta << 8n) | BigInt(counterBlock[half + i]);
+  }
+  if ((delta & 1n) === 0n) {
+    throw new RangeError('Random Delta requires an odd step');
+  }
+
+  const period = 1n << (8n * BigInt(half));
+  const blocks = Math.ceil(data.length / blockSize);
+  if (BigInt(blocks) > period) {
+    throw new RangeError('Random Delta counter would repeat');
+  }
+
+  const output = new Uint8Array(data.length);
+  for (let offset = 0; offset < data.length; offset += blockSize) {
+    let value = counter;
+    for (let i = half - 1; i >= 0; i--) {
+      counterBlock[i] = Number(value & 0xffn);
+      value >>= 8n;
+    }
+    const input = data.subarray(offset, offset + blockSize);
+    xorInto(output, offset, input, cipher.encryptBlock(counterBlock));
+    counter = (counter + delta) & (period - 1n);
   }
   return output;
 }
