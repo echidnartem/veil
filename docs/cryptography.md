@@ -11,6 +11,7 @@
 4. [Common block cipher interface](#4-common-block-cipher-interface)
 5. [Padding](#5-padding)
 6. [Block cipher modes](#6-block-cipher-modes)
+7. [Mode and padding compatibility](#7-mode-and-padding-compatibility)
 
 ## 1. Overview
 
@@ -184,7 +185,7 @@ declare function createBlockCipher(
 
 ## 5. Padding
 
-Use `pad(data, blockSize, scheme)` before encryption and `unpad(data, blockSize, scheme)` after decryption when the selected mode uses padding. Pass the cipher's block size in bytes. Both functions return fresh byte arrays and throw `RangeError` for invalid block sizes, unknown schemes, or detectable malformed padding. The supported mode and padding combinations are tracked in [OQ-007](requirements.md#oq-007).
+Use `pad(data, blockSize, scheme)` before encryption and `unpad(data, blockSize, scheme)` after decryption when the selected mode uses padding. Pass the cipher's block size in bytes. Both functions return fresh byte arrays and throw `RangeError` for invalid block sizes, unknown schemes, or detectable malformed padding. See [Mode and padding compatibility](#7-mode-and-padding-compatibility) for the payload rules.
 
 | Scheme | ID | Bytes appended |
 | --- | --- | --- |
@@ -232,3 +233,21 @@ Encode $I_i$ in the first half of the cipher block and keep $\Delta$ in the seco
 For example, $I_0=10$ and $\Delta=7$ give counters 10, 17, 24, 31, and 38. The core permits modular wraparound and rejects more than $2^l$ blocks in one call because the next counter would repeat.
 
 Under one key, distinct steps give disjoint encoded counter blocks. Messages with the same step can overlap even when their initial counters differ. The client must prevent overlap across messages and directions. A random IV by itself does not enforce that rule. The session protocol must also keep Random Delta's cipher inputs separate from those of other counter based modes, for example by using separate keys.
+
+## 7. Mode and padding compatibility
+
+The same rules apply to RC5 and RC6. For ECB, CBC, and PCBC, select one padding scheme even if the input already fills complete blocks. CFB, OFB, CTR, and Random Delta accept partial final blocks and use no padding.
+
+| Mode | No padding | Zeros | ANSI X.923 | PKCS7 | ISO 10126 |
+| --- | --- | --- | --- | --- | --- |
+| ECB | Unsupported | Allowed | Allowed | Allowed | Allowed |
+| CBC | Unsupported | Allowed | Allowed | Allowed | Allowed |
+| PCBC | Unsupported | Allowed | Allowed | Allowed | Allowed |
+| CFB | Required | Unsupported | Unsupported | Unsupported | Unsupported |
+| OFB | Required | Unsupported | Unsupported | Unsupported | Unsupported |
+| CTR | Required | Unsupported | Unsupported | Unsupported | Unsupported |
+| Random Delta | Required | Unsupported | Unsupported | Unsupported | Unsupported |
+
+Use `encryptPayload(cipher, data, { mode, iv?, padding? })` and `decryptPayload(cipher, data, options, readOriginalLength?)` to apply these rules. Omit `padding` for the no-padding option. Both functions reject unsupported combinations with `RangeError`, including a missing scheme for ECB, CBC, or PCBC. The lower-level mode functions still accept raw mode input.
+
+For Zeros, supply a `readOriginalLength` callback to `decryptPayload`. It reads the unpadded frame length from the decrypted header. The payload API passes that length to `unpad`. The message layer owns the header format.

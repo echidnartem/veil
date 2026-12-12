@@ -1,6 +1,6 @@
 export type PaddingScheme = 'zeros' | 'ansi-x923' | 'pkcs7' | 'iso10126';
 
-function validateParameters(blockSize: number, scheme: PaddingScheme): void {
+export function validatePaddingParameters(blockSize: number, scheme: PaddingScheme): void {
   if (!Number.isSafeInteger(blockSize) || blockSize < 1 || blockSize > 255) {
     throw new RangeError('Padding block size must be an integer from 1 to 255 bytes');
   }
@@ -24,7 +24,7 @@ export function pad(
   blockSize: number,
   scheme: PaddingScheme,
 ): Uint8Array<ArrayBuffer> {
-  validateParameters(blockSize, scheme);
+  validatePaddingParameters(blockSize, scheme);
   const remainder = data.length % blockSize;
   const count = scheme === 'zeros' && remainder === 0 ? 0 : blockSize - remainder;
   const output = new Uint8Array(data.length + count);
@@ -58,7 +58,7 @@ export function unpad(
   scheme: PaddingScheme,
   originalLength?: number,
 ): Uint8Array<ArrayBuffer> {
-  validateParameters(blockSize, scheme);
+  validatePaddingParameters(blockSize, scheme);
   if (data.length % blockSize !== 0) {
     throw new RangeError('Invalid padding');
   }

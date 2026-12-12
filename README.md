@@ -13,3 +13,5 @@ pnpm install
 pnpm --filter @veil/crypto typecheck
 pnpm test
 ```
+
+The crypto package uses Node.js's built-in `node:test` runner for runtime tests, including integration tests through the public package API. The test command also checks the TypeScript API contract.
