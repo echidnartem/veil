@@ -13,6 +13,7 @@
 6. [Block cipher modes](#6-block-cipher-modes)
 7. [Mode and padding compatibility](#7-mode-and-padding-compatibility)
 8. [Incremental encryption and decryption](#8-incremental-encryption-and-decryption)
+9. [File processing in Web Workers](#9-file-processing-in-web-workers)
 
 ## 1. Overview
 
@@ -273,3 +274,33 @@ Pass `Uint8Array` chunks in order, then call `final()` once. Each call returns a
 **Zeros.** The incremental decryptor calls `readOriginalLength` once with a copy of the first decrypted block. The length field must fit in that block. Return the unpadded length of the entire frame, including its header. For empty ciphertext the reader receives an empty array and must return zero to accept it.
 
 After `final()` or an error, the transform rejects further calls. Discard earlier output if processing fails. A successful `final()` does not authenticate the message.
+
+## 9. File processing in Web Workers
+
+The browser client exposes `encryptFile(file, destination, options)` and `decryptFile(file, destination, options)` in `apps/client/src/features/file-crypto`. Each takes a `File` or `Blob` and a `WritableStream<Uint8Array<ArrayBuffer>>`. The caller supplies the key and the [mode settings](#6-block-cipher-modes) for one file.
+
+```ts
+await encryptFile(file, destination, {
+  algorithm: 'rc6',
+  key,
+  payload: { mode: 'ctr', iv },
+  signal: controller.signal,
+  onProgress: (done, total) => { progress.value = total ? done / total : 1; },
+});
+```
+
+Workers read 256 KiB chunks. The client schedules at most one chunk per worker in a batch, writes results in file order, and waits for the destination before starting the next batch. It uses up to four workers, limited by the reported hardware concurrency and the number of chunks. A single worker keeps one incremental transform across calls.
+
+| Mode | Encryption | Decryption | How chunks depend on each other |
+| --- | --- | --- | --- |
+| ECB | Parallel | Parallel | Blocks are independent. Only the last chunk handles padding. |
+| CTR, Random Delta | Parallel | Parallel | Each range starts at its block offset from the original IV. |
+| CBC, CFB | Sequential | Parallel | Encryption needs the preceding ciphertext. Decryption reads that block directly from the file. |
+| PCBC | Sequential | Sequential | Feedback combines the previous plaintext and ciphertext. |
+| OFB | Sequential | Sequential | Each mask depends on the previous mask. |
+
+Before reading the file, ECB, CBC and PCBC decryption reject ciphertext whose size is not a multiple of the block size. For CTR and Random Delta, `counterIvForRange(mode, iv, blockOffset, blockCount)` checks the range against the original counter capacity. Count a partial final block once. Splitting a file cannot extend the CTR counter or the Random Delta period.
+
+**Zeros.** Only this padding scheme adds a file header. The first eight plaintext bytes encode the unpadded frame length, including the header, as an unsigned big-endian integer. Decryption removes the header and preserves trailing zero bytes in the file. For parallel decryption, the worker processing the final chunk reads the first block to recover the length.
+
+**Progress and cancellation.** The optional `onProgress(done, total)` reports input bytes after each chunk's output has been written. The client closes the destination on success and aborts it on failure or cancellation. Pass an `AbortSignal` as `signal` to cancel the operation before closing starts. Cancellation stops the workers and signals the destination to abort, even during a pending write. A sink that ignores the signal may finish that write after the operation rejects. Use a destination that can discard partial writes and wait for the promise to resolve before publishing the result.

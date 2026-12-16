@@ -1,0 +1,17 @@
+{
+  "name": "@veil/client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --project tsconfig.json",
+    "test:browser": "node --test test/file-crypto.test.mjs"
+  },
+  "dependencies": {
+    "@veil/crypto": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.4"
+  }
+}

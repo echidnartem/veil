@@ -5,6 +5,27 @@ export type ModeId = 'ecb' | 'cbc' | 'pcbc' | 'cfb' | 'ofb' | 'ctr' | 'random-de
 const counterBytes = 4;
 const counterLimit = 2 ** (8 * counterBytes);
 
+export function counterIvForRange(
+  mode: 'ctr' | 'random-delta',
+  iv: Uint8Array,
+  blockOffset: number,
+  blockCount: number,
+): Uint8Array<ArrayBuffer> {
+  if (
+    !Number.isSafeInteger(blockOffset) || blockOffset < 0 ||
+    !Number.isSafeInteger(blockCount) || blockCount < 0
+  ) {
+    throw new RangeError('Block offset and count must be nonnegative safe integers');
+  }
+
+  const counter = createCounter(mode, iv, blockOffset);
+  // Even an empty range must start at a valid counter.
+  if (counter.capacity <= 0n || BigInt(blockCount) > counter.capacity) {
+    throw new RangeError(counter.error);
+  }
+  return counter.nextBlock();
+}
+
 export function encryptMode(
   mode: ModeId,
   cipher: BlockCipher,
@@ -91,9 +112,11 @@ export function createModeTransform(
       return createBufferTransform(transform);
     }
     case 'ctr':
-      return createCounterTransform(cipher, iv);
-    case 'random-delta':
-      return createRandomDeltaTransform(cipher, iv);
+    case 'random-delta': {
+      const counter = createCounter(mode, iv, 0);
+      const transform = createMaskTransform(() => cipher.encryptBlock(counter.nextBlock()));
+      return limitCounterBytes(transform, counter.capacity * BigInt(blockSize), counter.error);
+    }
     default:
       throw new RangeError('Unsupported block cipher mode');
   }
@@ -174,32 +197,32 @@ function limitCounterBytes(transform: InPlaceTransform, remaining: bigint, error
   });
 }
 
-function createCounterTransform(cipher: BlockCipher, iv: Uint8Array): ModeTransform {
-  const { blockSize } = cipher;
-  if (blockSize <= counterBytes) {
-    throw new RangeError('CTR requires room for a nonce prefix and a 32-bit counter');
+function createCounter(mode: 'ctr' | 'random-delta', iv: Uint8Array, blockOffset: number) {
+  const counterBlock = new Uint8Array(iv);
+  const blockSize = counterBlock.length;
+  if (mode === 'ctr') {
+    if (blockSize <= counterBytes) {
+      throw new RangeError('CTR requires room for a nonce prefix and a 32-bit counter');
+    }
+    const view = new DataView(counterBlock.buffer);
+    const counterOffset = blockSize - counterBytes;
+    let value = view.getUint32(counterOffset, false) + blockOffset;
+    return {
+      capacity: BigInt(counterLimit - value),
+      error: 'CTR counter would wrap',
+      nextBlock() {
+        view.setUint32(counterOffset, value, false);
+        value++;
+        return counterBlock;
+      },
+    };
   }
 
-  const counter = new Uint8Array(iv);
-  const view = new DataView(counter.buffer);
-  const counterOffset = blockSize - counterBytes;
-  let value = view.getUint32(counterOffset, false);
-  const capacity = BigInt(counterLimit - value) * BigInt(blockSize);
-  const transform = createMaskTransform(() => {
-    view.setUint32(counterOffset, value, false);
-    value++;
-    return cipher.encryptBlock(counter);
-  });
-  return limitCounterBytes(transform, capacity, 'CTR counter would wrap');
-}
-
-function createRandomDeltaTransform(cipher: BlockCipher, iv: Uint8Array): ModeTransform {
-  const { blockSize } = cipher;
-  if (blockSize % 2 !== 0) {
+  if (mode !== 'random-delta') throw new RangeError('Unsupported counter mode');
+  if (blockSize === 0 || blockSize % 2 !== 0) {
     throw new RangeError('Random Delta requires a block size with two equal byte halves');
   }
   const half = blockSize / 2;
-  const counterBlock = new Uint8Array(iv);
   let counter = 0n;
   let delta = 0n;
   for (let i = 0; i < half; i++) {
@@ -211,14 +234,18 @@ function createRandomDeltaTransform(cipher: BlockCipher, iv: Uint8Array): ModeTr
   }
 
   const period = 1n << (8n * BigInt(half));
-  const transform = createMaskTransform(() => {
-    let value = counter;
-    for (let i = half - 1; i >= 0; i--) {
-      counterBlock[i] = Number(value & 0xffn);
-      value >>= 8n;
-    }
-    counter = (counter + delta) & (period - 1n);
-    return cipher.encryptBlock(counterBlock);
-  });
-  return limitCounterBytes(transform, period * BigInt(blockSize), 'Random Delta counter would repeat');
+  counter = (counter + BigInt(blockOffset) * delta) & (period - 1n);
+  return {
+    capacity: period - BigInt(blockOffset),
+    error: 'Random Delta counter would repeat',
+    nextBlock() {
+      let value = counter;
+      for (let i = half - 1; i >= 0; i--) {
+        counterBlock[i] = Number(value & 0xffn);
+        value >>= 8n;
+      }
+      counter = (counter + delta) & (period - 1n);
+      return counterBlock;
+    },
+  };
 }

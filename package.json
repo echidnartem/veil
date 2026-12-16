@@ -3,7 +3,8 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "scripts": {
-    "test": "pnpm --filter @veil/crypto test"
+    "test": "pnpm --filter @veil/crypto test && pnpm --filter @veil/client typecheck",
+    "test:browser": "pnpm --filter @veil/crypto build && pnpm --filter @veil/client test:browser"
   },
   "engines": {
     "node": ">=22.13"

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { test } from 'node:test';
 
-import { createBlockCipher, decryptMode, encryptMode } from '@veil/crypto';
+import { counterIvForRange, createBlockCipher, decryptMode, encryptMode } from '@veil/crypto';
 
 const fromHex = (hex) => Uint8Array.from(Buffer.from(hex, 'hex'));
 const key = fromHex('2b7e151628aed2a6abf7158809cf4f3c');
@@ -144,4 +144,53 @@ test('Random Delta rejects counter reuse after a full cycle', () => {
     () => encryptMode('random-delta', { ...cipher, blockSize: 3 }, new Uint8Array(), new Uint8Array(3)),
     /equal byte halves/,
   );
+});
+
+test('independent counter ranges match whole-message encryption and decryption', () => {
+  for (const id of ['rc5', 'rc6']) {
+    const cipher = createBlockCipher(id, key);
+    const { blockSize } = cipher;
+    const input = Uint8Array.from({ length: 5 * blockSize + 1 }, (_, i) => i + 1);
+    for (const mode of ['ctr', 'random-delta']) {
+      const source = new Uint8Array(blockSize + 2).fill(7);
+      const iv = source.subarray(1, blockSize + 1);
+      const original = source.slice();
+      const ciphertext = encryptMode(mode, cipher, input, iv);
+      for (const [offset, count] of [[4, 2], [0, 3], [3, 1]]) {
+        const rangeIv = counterIvForRange(mode, iv, offset, count);
+        assert.notEqual(rangeIv.buffer, source.buffer);
+        const start = offset * blockSize;
+        const end = start + count * blockSize;
+        const data = input.subarray(start, end);
+        const encrypted = ciphertext.subarray(start, end);
+        assert.deepEqual(encryptMode(mode, cipher, data, rangeIv), encrypted);
+        assert.deepEqual(decryptMode(mode, cipher, encrypted, rangeIv), data);
+      }
+      assert.deepEqual(source, original);
+    }
+  }
+});
+
+test('counter ranges respect the original capacity and allow Random Delta modular wrap', () => {
+  const ctr = fromHex('12345678fffffffe');
+  assert.deepEqual(counterIvForRange('ctr', ctr, 1, 1), fromHex('12345678ffffffff'));
+  assert.throws(() => counterIvForRange('ctr', ctr, 1, 2), /wrap/);
+  assert.throws(() => counterIvForRange('ctr', ctr, 2, 0), /wrap/);
+
+  const rd = Uint8Array.of(254, 7);
+  assert.deepEqual(counterIvForRange('random-delta', rd, 0, 0), rd);
+  assert.deepEqual(counterIvForRange('random-delta', rd, 1, 255), Uint8Array.of(5, 7));
+  assert.throws(() => counterIvForRange('random-delta', rd, 1, 256), /repeat/);
+  assert.throws(() => counterIvForRange('random-delta', rd, 256, 0), /repeat/);
+});
+
+test('counter ranges reject invalid offsets, counts, modes, and IVs', () => {
+  for (const value of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => counterIvForRange('ctr', initialCounter, value, 1), RangeError);
+    assert.throws(() => counterIvForRange('ctr', initialCounter, 0, value), RangeError);
+  }
+  assert.throws(() => counterIvForRange('ofb', iv, 0, 1), RangeError);
+  assert.throws(() => counterIvForRange('ctr', new Uint8Array(4), 0, 1), RangeError);
+  assert.throws(() => counterIvForRange('random-delta', new Uint8Array(3), 0, 1), RangeError);
+  assert.throws(() => counterIvForRange('random-delta', Uint8Array.of(1, 2), 0, 1), /odd/);
 });
