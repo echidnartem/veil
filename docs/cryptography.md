@@ -12,12 +12,13 @@
 5. [Padding](#5-padding)
 6. [Block cipher modes](#6-block-cipher-modes)
 7. [Mode and padding compatibility](#7-mode-and-padding-compatibility)
+8. [Incremental encryption and decryption](#8-incremental-encryption-and-decryption)
 
 ## 1. Overview
 
 Ronald Rivest introduced RC5 in 1994. Its design uses three operations on machine words: addition, XOR, and rotations whose distance depends on the data. RC6 extended RC5 in 1998 for the AES competition and later became a finalist. It works on four registers instead of two and adds integer multiplication to mix each word before using it to determine a rotation distance.
 
-Veil uses the two ciphers to study how symmetric algorithms evolve. RC5 exposes the basic design in a few operations, and RC6 shows how a wider block and an extra mixing step change that design. This draft describes the planned TypeScript implementation of the block ciphers.
+Veil uses the two ciphers to study how symmetric algorithms evolve. RC5 exposes the basic design in a few operations, and RC6 shows how a wider block and an extra mixing step change that design. This draft describes the TypeScript implementation in `@veil/crypto`.
 
 ## 2. Parameters and defaults
 
@@ -230,7 +231,7 @@ I_i = (I_0 + i\Delta) \bmod 2^l.
 
 Encode $I_i$ in the first half of the cipher block and keep $\Delta$ in the second half, with both halves in the same byte order as the IV. Encryption and decryption both XOR the input with $E_K(I_i \parallel \Delta)$. For a partial final block, use only the leading bytes needed from that output. Blocks can be computed independently, and Random Delta itself requires no padding.
 
-For example, $I_0=10$ and $\Delta=7$ give counters 10, 17, 24, 31, and 38. The core permits modular wraparound and rejects more than $2^l$ blocks in one call because the next counter would repeat.
+For example, $I_0=10$ and $\Delta=7$ give counters 10, 17, 24, 31, and 38. The core permits modular wraparound and rejects more than $2^l$ blocks per message because the next counter would repeat.
 
 Under one key, distinct steps give disjoint encoded counter blocks. Messages with the same step can overlap even when their initial counters differ. The client must prevent overlap across messages and directions. A random IV by itself does not enforce that rule. The session protocol must also keep Random Delta's cipher inputs separate from those of other counter based modes, for example by using separate keys.
 
@@ -251,3 +252,24 @@ The same rules apply to RC5 and RC6. For ECB, CBC, and PCBC, select one padding 
 Use `encryptPayload(cipher, data, { mode, iv?, padding? })` and `decryptPayload(cipher, data, options, readOriginalLength?)` to apply these rules. Omit `padding` for the no-padding option. Both functions reject unsupported combinations with `RangeError`, including a missing scheme for ECB, CBC, or PCBC. The lower-level mode functions still accept raw mode input.
 
 For Zeros, supply a `readOriginalLength` callback to `decryptPayload`. It reads the unpadded frame length from the decrypted header. The payload API passes that length to `unpad`. The message layer owns the header format.
+
+## 8. Incremental encryption and decryption
+
+Use `createPayloadEncryptor(cipher, options)` or `createPayloadDecryptor(cipher, options, readOriginalLength?)` to process one message in chunks. Both return a `PayloadTransform` and follow the same [mode and padding rules](#7-mode-and-padding-compatibility) as the whole-message API.
+
+```ts
+const encryptor = createPayloadEncryptor(cipher, { mode: 'cbc', iv, padding: 'pkcs7' });
+for (const chunk of chunks) {
+  write(encryptor.update(chunk));
+}
+write(encryptor.final());
+```
+
+Pass `Uint8Array` chunks in order, then call `final()` once. Each call returns a fresh byte array, which may be empty. Write the results in order, including the final bytes. Chunks can be empty or split a block. Encryption and decryption can use different chunk sizes.
+
+- **ECB, CBC, PCBC.** Encryption emits complete blocks and pads the remainder at `final()`. Decryption holds back the last block until it can check and remove padding. Between calls, the transform keeps at most one block of input alongside the mode state.
+- **CFB, OFB, CTR, Random Delta.** Each `update()` returns as many bytes as it receives. The next call resumes at the unused part of the current mask. Counter limits apply across all chunks. `final()` returns an empty array.
+
+**Zeros.** The incremental decryptor calls `readOriginalLength` once with a copy of the first decrypted block. The length field must fit in that block. Return the unpadded length of the entire frame, including its header. For empty ciphertext the reader receives an empty array and must return zero to accept it.
+
+After `final()` or an error, the transform rejects further calls. Discard earlier output if processing fails. A successful `final()` does not authenticate the message.

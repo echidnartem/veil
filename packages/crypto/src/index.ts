@@ -4,7 +4,14 @@ import { createRc6 } from './rc6.js';
 export { createRc5, createRc6 };
 export { encryptMode, decryptMode, type ModeId } from './modes.js';
 export { pad, unpad, type PaddingScheme } from './padding.js';
-export { decryptPayload, encryptPayload, type PayloadOptions } from './payload.js';
+export {
+  createPayloadDecryptor,
+  createPayloadEncryptor,
+  decryptPayload,
+  encryptPayload,
+  type PayloadOptions,
+  type PayloadTransform,
+} from './payload.js';
 
 export type CipherId = 'rc5' | 'rc6';
 

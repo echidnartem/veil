@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createBlockCipher, decryptPayload, encryptPayload } from '@veil/crypto';
+import {
+  createBlockCipher,
+  createPayloadDecryptor,
+  createPayloadEncryptor,
+  decryptPayload,
+  encryptPayload,
+} from '@veil/crypto';
 
 const blockModes = ['ecb', 'cbc', 'pcbc'];
 const partialModes = ['cfb', 'ofb', 'ctr', 'random-delta'];
@@ -25,6 +31,16 @@ function readFrameLength(frame) {
   return new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0);
 }
 
+function processChunks(transform, data, chunkSize) {
+  const output = [];
+  for (let offset = 0; offset < data.length; offset += chunkSize) {
+    output.push(transform.update(data.subarray(offset, offset + chunkSize)));
+    output.push(transform.update(new Uint8Array()));
+  }
+  output.push(transform.final());
+  return new Uint8Array(Buffer.concat(output));
+}
+
 for (const id of ['rc5', 'rc6']) {
   const cipher = createBlockCipher(id, new Uint8Array(16));
   const { blockSize } = cipher;
@@ -33,10 +49,13 @@ for (const id of ['rc5', 'rc6']) {
     const usesPadding = blockModes.includes(mode);
     const iv = ivFor(mode, blockSize);
     for (const padding of usesPadding ? paddings : [undefined]) {
-      test(`${id} / ${mode} / ${padding ?? 'no padding'} round trips through the payload API`, () => {
+      test(`${id} / ${mode} / ${padding ?? 'no padding'} matches whole and chunked payloads`, (t) => {
         const options = { mode, iv, padding };
         const headerSize = padding === 'zeros' ? 4 : 0;
         const lengthReader = padding === 'zeros' ? readFrameLength : undefined;
+        if (padding === 'iso10126') {
+          t.mock.method(globalThis.crypto, 'getRandomValues', (target) => target.fill(0xa5));
+        }
 
         for (const length of [0, 2 * blockSize - headerSize, 2 * blockSize + 3 - headerSize]) {
           const bytes = Uint8Array.from({ length }, (_, i) => i + 1);
@@ -49,6 +68,13 @@ for (const id of ['rc5', 'rc6']) {
             : data.length + (padding === 'zeros' && remaining === 0 ? 0 : blockSize - remaining);
           assert.equal(ciphertext.length, expectedLength);
           assert.deepEqual(decryptPayload(cipher, ciphertext, options, lengthReader), data);
+
+          for (const size of [1, blockSize - 1, blockSize, blockSize + 1]) {
+            const encryptor = createPayloadEncryptor(cipher, options);
+            const decryptor = createPayloadDecryptor(cipher, options, lengthReader);
+            assert.deepEqual(processChunks(encryptor, data, size), ciphertext);
+            assert.deepEqual(processChunks(decryptor, ciphertext, size), data);
+          }
         }
       });
     }
@@ -59,6 +85,8 @@ for (const id of ['rc5', 'rc6']) {
         const options = { mode, iv, padding };
         assert.throws(() => encryptPayload(cipher, data, options), RangeError);
         assert.throws(() => decryptPayload(cipher, data, options), RangeError);
+        assert.throws(() => createPayloadEncryptor(cipher, options), RangeError);
+        assert.throws(() => createPayloadDecryptor(cipher, options), RangeError);
       }
     });
   }

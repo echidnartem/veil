@@ -1,4 +1,12 @@
-import { createBlockCipher, type BlockCipher, type CipherId, type CipherProfile } from '@veil/crypto';
+import {
+  createBlockCipher,
+  createPayloadDecryptor,
+  createPayloadEncryptor,
+  type BlockCipher,
+  type CipherId,
+  type CipherProfile,
+  type PayloadTransform,
+} from '@veil/crypto';
 
 const profiles = {
   rc5: { w: 32, r: 20, b: 16 },
@@ -24,3 +32,21 @@ cipher.blockSize = decrypted.length;
 
 // @ts-expect-error The core accepts only 32-bit and 64-bit word sizes.
 const invalidProfile: CipherProfile = { ...profiles.rc5, w: 16 };
+
+const encryptor: PayloadTransform = createPayloadEncryptor(cipher, { mode: 'ctr', iv: block });
+const chunk: Uint8Array<ArrayBuffer> = encryptor.update(block);
+const decryptor: PayloadTransform = createPayloadDecryptor(
+  cipher,
+  { mode: 'ecb', padding: 'zeros' },
+  (firstBlock) => firstBlock[0],
+);
+const tail: Uint8Array<ArrayBuffer> = decryptor.final();
+
+// @ts-expect-error Incremental operations accept byte chunks.
+encryptor.update('plaintext');
+
+// @ts-expect-error CBC requires padding.
+createPayloadDecryptor(cipher, { mode: 'cbc', iv: block });
+
+// @ts-expect-error CTR does not accept padding.
+createPayloadEncryptor(cipher, { mode: 'ctr', iv: block, padding: 'pkcs7' });

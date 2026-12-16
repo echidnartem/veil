@@ -11,7 +11,7 @@ export function encryptMode(
   data: Uint8Array,
   iv?: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
-  return transform(mode, cipher, data, iv, false);
+  return createModeTransform(mode, cipher, iv, false).copy(data);
 }
 
 export function decryptMode(
@@ -20,16 +20,41 @@ export function decryptMode(
   data: Uint8Array,
   iv?: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
-  return transform(mode, cipher, data, iv, true);
+  return createModeTransform(mode, cipher, iv, true).copy(data);
 }
 
-function transform(
+type InPlaceTransform = (data: Uint8Array) => void;
+
+interface ModeTransform {
+  copy(data: Uint8Array): Uint8Array<ArrayBuffer>;
+  inPlace(data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>;
+}
+
+function createBufferTransform(
+  apply: InPlaceTransform,
+  beforeTransform?: (length: number) => void,
+): ModeTransform {
+  return {
+    copy(data) {
+      beforeTransform?.(data.length);
+      const output = new Uint8Array(data);
+      apply(output);
+      return output;
+    },
+    inPlace(data) {
+      beforeTransform?.(data.length);
+      apply(data);
+      return data;
+    },
+  };
+}
+
+export function createModeTransform(
   mode: ModeId,
   cipher: BlockCipher,
-  data: Uint8Array,
   iv: Uint8Array | undefined,
   decrypt: boolean,
-): Uint8Array<ArrayBuffer> {
+): ModeTransform {
   const { blockSize } = cipher;
   if (!Number.isSafeInteger(blockSize) || blockSize < 1) {
     throw new RangeError('Invalid cipher block size');
@@ -39,13 +64,9 @@ function transform(
     if (iv !== undefined) {
       throw new RangeError('ECB does not accept an IV');
     }
-    requireAligned(data, blockSize);
-    const output = new Uint8Array(data.length);
-    for (let offset = 0; offset < data.length; offset += blockSize) {
-      const block = data.subarray(offset, offset + blockSize);
-      output.set(decrypt ? cipher.decryptBlock(block) : cipher.encryptBlock(block), offset);
-    }
-    return output;
+    return transformBlocks(blockSize, (block) => {
+      block.set(decrypt ? cipher.decryptBlock(block) : cipher.encryptBlock(block));
+    });
   }
 
   if (iv?.length !== blockSize) {
@@ -55,96 +76,105 @@ function transform(
   switch (mode) {
     case 'cbc':
     case 'pcbc':
-      requireAligned(data, blockSize);
-      return transformChainedBlocks(mode, cipher, data, iv, decrypt);
-    case 'cfb':
-    case 'ofb':
-      return transformFeedback(mode, cipher, data, iv, decrypt);
+      return createChainedTransform(mode, cipher, iv, decrypt);
+    case 'cfb': {
+      const feedback = new Uint8Array(iv);
+      const transform = createMaskTransform(() => cipher.encryptBlock(feedback), feedback, decrypt);
+      return createBufferTransform(transform);
+    }
+    case 'ofb': {
+      let feedback = new Uint8Array(iv);
+      const transform = createMaskTransform(() => {
+        feedback = cipher.encryptBlock(feedback);
+        return feedback;
+      });
+      return createBufferTransform(transform);
+    }
     case 'ctr':
-      return transformCounter(cipher, data, iv);
+      return createCounterTransform(cipher, iv);
     case 'random-delta':
-      return transformRandomDelta(cipher, data, iv);
+      return createRandomDeltaTransform(cipher, iv);
     default:
       throw new RangeError('Unsupported block cipher mode');
   }
 }
 
-function requireAligned(data: Uint8Array, blockSize: number): void {
-  if (data.length % blockSize !== 0) {
-    throw new RangeError('This mode requires complete blocks');
+function transformBlocks(blockSize: number, transformBlock: InPlaceTransform): ModeTransform {
+  function requireAligned(length: number): void {
+    if (length % blockSize !== 0) {
+      throw new RangeError('This mode requires complete blocks');
+    }
+  }
+
+  return createBufferTransform((data) => {
+    for (let offset = 0; offset < data.length; offset += blockSize) {
+      transformBlock(data.subarray(offset, offset + blockSize));
+    }
+  }, requireAligned);
+}
+
+function xorInto(block: Uint8Array, mask: Uint8Array): void {
+  for (let i = 0; i < block.length; i++) {
+    block[i] ^= mask[i];
   }
 }
 
-function xorInto(output: Uint8Array, offset: number, input: Uint8Array, mask: Uint8Array): void {
-  for (let i = 0; i < input.length; i++) {
-    output[offset + i] = input[i] ^ mask[i];
-  }
-}
-
-function transformChainedBlocks(
+function createChainedTransform(
   mode: 'cbc' | 'pcbc',
   cipher: BlockCipher,
-  data: Uint8Array,
   iv: Uint8Array,
   decrypt: boolean,
-) {
-  const { blockSize } = cipher;
-  const output = new Uint8Array(data.length);
-  const scratch = new Uint8Array(blockSize);
-  let feedback = iv;
-
-  for (let offset = 0; offset < data.length; offset += blockSize) {
-    const block = data.subarray(offset, offset + blockSize);
-    let plain: Uint8Array;
-    let encrypted: Uint8Array;
+): ModeTransform {
+  const feedback = new Uint8Array(iv);
+  return transformBlocks(cipher.blockSize, (block) => {
+    let result: Uint8Array;
     if (decrypt) {
-      const decoded = cipher.decryptBlock(block);
-      xorInto(output, offset, decoded, feedback);
-      plain = output.subarray(offset, offset + blockSize);
-      encrypted = block;
+      result = cipher.decryptBlock(block);
+      xorInto(result, feedback);
     } else {
-      xorInto(scratch, 0, block, feedback);
-      plain = block;
-      encrypted = cipher.encryptBlock(scratch);
-      output.set(encrypted, offset);
+      xorInto(feedback, block);
+      result = cipher.encryptBlock(feedback);
     }
 
-    if (mode === 'pcbc') {
-      xorInto(scratch, 0, plain, encrypted);
-      feedback = scratch;
-    } else {
-      feedback = encrypted;
-    }
-  }
-  return output;
+    const plaintext = decrypt ? result : block;
+    const ciphertext = decrypt ? block : result;
+    feedback.set(ciphertext);
+    if (mode === 'pcbc') xorInto(feedback, plaintext);
+    block.set(result);
+  });
 }
 
-function transformFeedback(
-  mode: 'cfb' | 'ofb',
-  cipher: BlockCipher,
-  data: Uint8Array,
-  iv: Uint8Array,
-  decrypt: boolean,
-) {
-  const { blockSize } = cipher;
-  const output = new Uint8Array(data.length);
-  let feedback = iv;
-
-  for (let offset = 0; offset < data.length; offset += blockSize) {
-    const input = data.subarray(offset, offset + blockSize);
-    const mask = cipher.encryptBlock(feedback);
-    xorInto(output, offset, input, mask);
-
-    if (mode === 'ofb') {
-      feedback = mask;
-    } else {
-      feedback = decrypt ? input : output.subarray(offset, offset + input.length);
+function createMaskTransform(
+  nextMask: () => Uint8Array,
+  cfbFeedback?: Uint8Array,
+  decrypt = false,
+): InPlaceTransform {
+  let mask: Uint8Array = new Uint8Array();
+  let position = 0;
+  return (data) => {
+    for (let i = 0; i < data.length; i++) {
+      if (position === mask.length) {
+        mask = nextMask();
+        position = 0;
+      }
+      const input = data[i];
+      data[i] ^= mask[position];
+      if (cfbFeedback) cfbFeedback[position] = decrypt ? input : data[i];
+      position++;
     }
-  }
-  return output;
+  };
 }
 
-function transformCounter(cipher: BlockCipher, data: Uint8Array, iv: Uint8Array) {
+function limitCounterBytes(transform: InPlaceTransform, remaining: bigint, error: string): ModeTransform {
+  // Count bytes so a split block can still use the rest of the last mask.
+  return createBufferTransform(transform, (length) => {
+    const bytes = BigInt(length);
+    if (bytes > remaining) throw new RangeError(error);
+    remaining -= bytes;
+  });
+}
+
+function createCounterTransform(cipher: BlockCipher, iv: Uint8Array): ModeTransform {
   const { blockSize } = cipher;
   if (blockSize <= counterBytes) {
     throw new RangeError('CTR requires room for a nonce prefix and a 32-bit counter');
@@ -153,23 +183,17 @@ function transformCounter(cipher: BlockCipher, data: Uint8Array, iv: Uint8Array)
   const counter = new Uint8Array(iv);
   const view = new DataView(counter.buffer);
   const counterOffset = blockSize - counterBytes;
-  const initial = view.getUint32(counterOffset, false);
-  const blocks = Math.ceil(data.length / blockSize);
-  if (blocks > counterLimit - initial) {
-    throw new RangeError('CTR counter would wrap');
-  }
-
-  const output = new Uint8Array(data.length);
-  for (let index = 0; index < blocks; index++) {
-    view.setUint32(counterOffset, initial + index, false);
-    const offset = index * blockSize;
-    const input = data.subarray(offset, offset + blockSize);
-    xorInto(output, offset, input, cipher.encryptBlock(counter));
-  }
-  return output;
+  let value = view.getUint32(counterOffset, false);
+  const capacity = BigInt(counterLimit - value) * BigInt(blockSize);
+  const transform = createMaskTransform(() => {
+    view.setUint32(counterOffset, value, false);
+    value++;
+    return cipher.encryptBlock(counter);
+  });
+  return limitCounterBytes(transform, capacity, 'CTR counter would wrap');
 }
 
-function transformRandomDelta(cipher: BlockCipher, data: Uint8Array, iv: Uint8Array) {
+function createRandomDeltaTransform(cipher: BlockCipher, iv: Uint8Array): ModeTransform {
   const { blockSize } = cipher;
   if (blockSize % 2 !== 0) {
     throw new RangeError('Random Delta requires a block size with two equal byte halves');
@@ -187,21 +211,14 @@ function transformRandomDelta(cipher: BlockCipher, data: Uint8Array, iv: Uint8Ar
   }
 
   const period = 1n << (8n * BigInt(half));
-  const blocks = Math.ceil(data.length / blockSize);
-  if (BigInt(blocks) > period) {
-    throw new RangeError('Random Delta counter would repeat');
-  }
-
-  const output = new Uint8Array(data.length);
-  for (let offset = 0; offset < data.length; offset += blockSize) {
+  const transform = createMaskTransform(() => {
     let value = counter;
     for (let i = half - 1; i >= 0; i--) {
       counterBlock[i] = Number(value & 0xffn);
       value >>= 8n;
     }
-    const input = data.subarray(offset, offset + blockSize);
-    xorInto(output, offset, input, cipher.encryptBlock(counterBlock));
     counter = (counter + delta) & (period - 1n);
-  }
-  return output;
+    return cipher.encryptBlock(counterBlock);
+  });
+  return limitCounterBytes(transform, period * BigInt(blockSize), 'Random Delta counter would repeat');
 }
