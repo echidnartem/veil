@@ -219,7 +219,9 @@ PCBC starts with the IV as feedback and uses the XOR of the previous plaintext a
 
 **CTR counter layout.** The final four bytes hold an unsigned big-endian counter. The remaining bytes are a fixed nonce prefix. The first block uses the supplied counter value and each subsequent block increments only that suffix. The core rejects an input that would require the counter to wrap. The client must allocate a unique nonce prefix for each message under the same key, including across both directions if they share a key.
 
-The client supplies the IV or initial counter block and sends those bytes alongside the ciphertext. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext. The exact wire encoding is a message format decision.
+**IV encoding.** Every [ciphertext fragment](architecture.md#42-encrypted-message-transfer) carries the same `iv` field for the whole message. Use JSON `null` for ECB. For all other modes, encode the original IV or initial counter block in byte order as lowercase hexadecimal, preserving leading zeros. RC5 uses 16 digits (8 bytes) and RC6 uses 32 digits (16 bytes). For Random Delta, the last byte must be odd.
+
+Fragment boundaries do not restart the cipher or advance the IV on the wire. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext.
 
 ### Random Delta
 

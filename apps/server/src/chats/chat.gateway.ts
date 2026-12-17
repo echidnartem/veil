@@ -6,15 +6,11 @@ import { Subscription } from 'rxjs';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { sessionHash, SessionService } from '../auth/session.service.js';
-import { parseChatCommand, type ChatCommand } from './chat-command.js';
+import { maxFrameBytes, parseChatCommand, type ChatCommand } from './chat-command.js';
 import { ChatConnections, type ChatConnection } from './chat-connections.js';
 import { ChatsService, type Chat } from './chats.service.js';
 
 const path = /^\/ws\/chats\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i;
-
-function commandKind(command: ChatCommand) {
-  return command.type === 'key-exchange' ? 'exchange' : 'control';
-}
 
 function reject(socket: Duplex, status: number) {
   if (!socket.writable) return;
@@ -42,7 +38,7 @@ function monitor(client: ChatConnection, remaining: number) {
 
 @Injectable()
 export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: maxFrameBytes });
   private server?: Server;
 
   constructor(
@@ -117,26 +113,25 @@ export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
     socket.on('message', async (data, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return;
       if (binary) return client.disconnect(1003, 'Expected JSON text');
-      const command = parseChatCommand(data.toString());
+      const command = parseChatCommand(data.toString(), chat);
       if (!command) return client.error('invalid_command');
       const { exchange } = client;
-      if (command.type === 'key-exchange') {
+      if ('exchangeId' in command) {
         if (!exchange) return client.error('not_connected');
         if (command.exchangeId !== exchange.id) return client.error('stale_exchange');
       }
 
-      // Allow one automatic key exchange and one user command in arrival order.
+      // ACKs, cancellation and outbound data can overlap on a full-duplex socket.
       if (pending?.exchange === exchange) {
-        if (pending.commands.some((item) => commandKind(item) === commandKind(command))) {
-          return client.disconnect(1008, 'Command in progress');
-        }
+        if (pending.commands.length >= 8) return client.disconnect(1008, 'Too many pending commands');
         pending.commands.push(command);
         return;
       }
       const batch = { exchange, commands: [command] };
       pending = batch;
       try {
-        for (const item of batch.commands) {
+        while (batch.commands.length) {
+          const item = batch.commands.shift()!;
           const user = await this.sessions.lookup(hash);
           if (socket.readyState !== WebSocket.OPEN) return;
           if (user?.id !== userId) return client.disconnect(4001, 'Session ended');

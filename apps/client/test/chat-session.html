@@ -3,12 +3,13 @@
   <meta charset="utf-8">
   <title>Veil chat session tests</title>
   <script type="module">
-    import { createBlockCipher } from '@veil/crypto';
+    import { createBlockCipher, decryptPayload, encryptPayload } from '@veil/crypto';
     import { bindChatSession } from '../src/features/chat-session';
+    import { bindCiphertextTransfer } from '../src/features/ciphertext-transfer';
 
     window.joinChat = (chat, userId) => {
       const socket = new WebSocket(`/ws/chats/${chat.id}`);
-      const state = window.session = { socket, proof: null, cleared: false };
+      const state = window.session = { socket, proof: null, cleared: false, received: [], progress: [] };
       let previous;
       bindChatSession(socket, chat, userId, (key) => {
         if (key) {
@@ -18,9 +19,48 @@
           state.proof = Array.from(cipher.encryptBlock(new Uint8Array(cipher.blockSize)));
         } else {
           state.cleared = !previous || previous.every((byte) => byte === 0);
+          previous = undefined;
           state.proof = null;
         }
       });
+      const transport = bindCiphertextTransfer(socket, chat, userId, {
+        onProgress(bytes) {
+          state.progress.push(bytes);
+          if (state.interrupt === 'cancel') transport.cancelIncoming();
+          if (state.interrupt === 'disconnect') socket.close();
+          state.interrupt = undefined;
+        },
+        async onReceive(blob, iv) {
+          const cipher = createBlockCipher(chat.cipher, previous);
+          const ciphertext = new Uint8Array(await blob.arrayBuffer());
+          const plaintext = decryptPayload(cipher, ciphertext, { mode: 'ctr', iv });
+          const valid = plaintext.every((byte, i) => byte === i % 251);
+          state.received.push(valid ? plaintext.length : -1);
+        },
+      });
+      state.cancelIncoming = transport.cancelIncoming;
+      let nonce = 0;
+      state.send = async (size, cancel = false) => {
+        const cipher = createBlockCipher(chat.cipher, previous);
+        const iv = new Uint8Array(cipher.blockSize);
+        iv[0] = ++nonce;
+        const plaintext = Uint8Array.from({ length: size }, (_, i) => i % 251);
+        const ciphertext = encryptPayload(cipher, plaintext, { mode: 'ctr', iv });
+        const controller = new AbortController();
+        const progress = [];
+        try {
+          await transport.send(new Blob([ciphertext]), iv, {
+            signal: controller.signal,
+            onProgress(bytes) {
+              progress.push(bytes);
+              if (cancel) controller.abort();
+            },
+          });
+          return progress;
+        } catch (error) {
+          return error.name;
+        }
+      };
       socket.onclose = (event) => { state.closeCode = event.code; };
     };
   </script>

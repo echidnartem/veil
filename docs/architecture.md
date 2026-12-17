@@ -84,16 +84,39 @@ The key lives in memory for that pair of connections. If either participant leav
 
 ### 4.2 Encrypted Message Transfer
 
-1. The sender prepares text or file data and encrypts it locally using the chat's session key.
-2. The client divides the resulting ciphertext into transport fragments as appropriate.
-3. The client sends those fragments to the backend through the client–server interface.
-4. A producer in the backend publishes ciphertext fragments to RabbitMQ.
-5. A consumer in the backend retrieves the fragments.
-6. The backend forwards them to the recipient client.
-7. The recipient processes the fragments and decrypts the data locally, then stores the message in local history.
-8. Once a fragment is delivered, the system removes it from server-controlled and broker-controlled retained storage as required by [REQ-028](requirements.md#req-028).
+The sender encrypts the message locally and splits the ciphertext into fragments. The server accepts transfers once both participants have sent their [public values](#41-session-key-establishment). Each direction allows one active transfer and one unacknowledged fragment at a time.
 
-The fragment format, delivery boundary, acknowledgments, retries, ordering, reconnect behavior, and cancellation semantics are future decisions ([OQ-010](requirements.md#oq-010), [OQ-011](requirements.md#oq-011), [OQ-015](requirements.md#oq-015)). This workflow does not assume a particular queue topology or transport endpoint.
+**Fragment format.** Each outgoing `fragment` command contains exactly these JSON fields.
+
+| Field | Value |
+| --- | --- |
+| `type` | `"fragment"` |
+| `exchangeId` | UUID of the current pair of connections |
+| `transferId` | Positive safe integer, starting at 1 and increasing independently for each sender in each exchange |
+| `index` | Consecutive fragment number starting at 0 |
+| `totalBytes` | Ciphertext length before Base64 encoding, from 0 through 4,294,967,296 bytes (4 GiB) |
+| `iv` | The same [encoded IV](cryptography.md#6-block-cipher-modes) on every fragment, or `null` for ECB |
+| `data` | Canonical Base64 with padding as needed. Each fragment carries 49,152 ciphertext bytes. Only the last may be shorter. Empty ciphertext uses one fragment with `data` set to `""`. |
+
+**Routing and delivery.** RabbitMQ assigns the server instance one exclusive, non-durable queue with a generated name and automatic deletion. Messages are non-persistent with a 20-second TTL. The producer uses publisher confirms and tracks up to 256 pending fragments. The consumer uses manual acknowledgments and a prefetch count of 64.
+
+When a write fills the AMQP buffer, the broker adapter keeps that publication and declines new ones until the channel emits `drain`. A replacement channel starts with its own write state. Closing a channel ends outstanding deliveries and releases their local state.
+
+1. The server adds the authenticated sender's `userId` and publishes the fragment as UTF-8 JSON. A random AMQP `messageId` identifies the destination socket through an in-memory lookup.
+2. The consumer checks the ID and SHA-256 digest against the pending publication before forwarding the same JSON to that socket. The recipient assembles ciphertext in order and replies with `{"type":"fragment-ack","exchangeId":"…","transferId":1,"index":0}` for each accepted fragment.
+3. The recipient's acknowledgment marks delivery ([REQ-028](requirements.md#req-028)). The server acknowledges the RabbitMQ delivery, releases the fragment, and forwards the same acknowledgment to the sender.
+
+If the recipient is still deriving the key for this exchange, `bindCiphertextTransfer` holds the first fragment without acknowledging it. Cancellation or a change of exchange discards the waiting fragment. Once the key is ready, the client processes fragments in order and passes the complete ciphertext and IV to `onReceive` for local decryption. Acknowledgments cover receipt of ciphertext only.
+
+`onProgress` reports received bytes to the recipient and acknowledged bytes to the sender. The final acknowledgment completes `send` before the last progress callback runs. Aborting from that callback cannot undo delivery.
+
+**Retries.** The sender waits for acknowledgment before advancing. It retries the same fragment after 5 and 10 seconds and cancels after 15 seconds. The server reuses the pending publication and resends the fragment if it has already reached the consumer. The recipient acknowledges a duplicate without appending it again. A retry after acknowledgment receives only the acknowledgment. The server times out a pending fragment after 20 seconds.
+
+**Cancellation.** Either participant can send `{"type":"cancel-transfer","exchangeId":"…","transferId":1,"direction":"outgoing"}`. Both receive a `transfer-cancelled` event with `exchangeId`, `transferId`, `direction`, and `reason`. Direction is relative to each client (`outgoing` or `incoming`).
+
+Cancellation discards the pending delivery and partial ciphertext for that direction. Leaving, closing the chat, or losing a session cancels transfers in both directions. Transfers cannot resume. After reconnecting, encrypt the message again with the new key and a fresh IV where applicable.
+
+For a server cancellation, `send` rejects with `AbortError` for `cancelled`, `TimeoutError` for `timeout`, and `NetworkError` for `unavailable`.
 
 ### 4.3 Account Authentication
 
@@ -121,7 +144,7 @@ A single server instance tracks presence in memory. When a participant connects 
 | Either participant calls `POST /chats/:id/close` | Both connections close and the chat permanently enters the `closed` state. | 4003 |
 | The client fails to start an exchange or derive a key | The client closes its own connection. | 4004 |
 
-Send each command as a JSON text message of up to 1 KiB. One automatic `key-exchange` and one user command (`leave` or `disconnect`) may overlap within an exchange. The server processes them in arrival order. A participant can still leave if the peer disconnects or rejoins during the session check.
+Send each command as a JSON text message. The limit is 65 KiB (66,560 bytes) for a [fragment](#42-encrypted-message-transfer) and 1 KiB for every other command. The server processes commands in arrival order and allows up to eight more to wait during a session check. A participant can still leave if the peer disconnects or rejoins during that check.
 
 The server reports a rejected command as `{"type":"error","code":"forbidden"}`. Other codes include `invalid_command`, `not_connected`, `stale_exchange`, and `already_sent`. Participants can rejoin with a valid session while the chat remains open. See [Session Key Establishment](#41-session-key-establishment) for the effect on chat keys.
 
@@ -149,7 +172,7 @@ The server reports a rejected command as `{"type":"error","code":"forbidden"}`. 
 
 - RC5 and RC6, and Diffie–Hellman, must be implemented within the project rather than delegated to ready-made implementations ([REQ-087](requirements.md#req-087), [REQ-088](requirements.md#req-088)).
 - Outgoing data is encrypted on the client, and incoming data is decrypted there ([REQ-045](requirements.md#req-045), [REQ-060](requirements.md#req-060)).
-- The broker receives ciphertext fragments, with its producer and consumer in the server application ([REQ-025](requirements.md#req-025)–[REQ-027](requirements.md#req-027)). Delivered fragments must not remain in controlled storage ([REQ-028](requirements.md#req-028)); the exact delivery boundary is open in [OQ-010](requirements.md#oq-010).
+- The broker receives ciphertext fragments, with its producer and consumer in the server application ([REQ-025](requirements.md#req-025)–[REQ-027](requirements.md#req-027)). Neither the server nor the broker retains a fragment after [delivery](#42-encrypted-message-transfer) ([REQ-028](requirements.md#req-028)).
 - Sent and received messages must be stored in a client-side database ([REQ-068](requirements.md#req-068), [REQ-069](requirements.md#req-069)). Parallel encryption is required where feasible ([REQ-046](requirements.md#req-046)).
 
 **Approved architectural choices:**

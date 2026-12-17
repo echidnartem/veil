@@ -4,12 +4,19 @@ import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { AuthRateLimiter } from '../dist/auth/auth-rate-limiter.js';
-import { databaseUrl, serverHost, serverPort, webOrigin } from '../dist/config.js';
+import { FragmentBroker } from '../dist/chats/fragment-broker.js';
+import { databaseUrl, rabbitmqUrl, serverHost, serverPort, webOrigin } from '../dist/config.js';
 import { DatabaseService } from '../dist/database/database.service.js';
 import { withServer } from './app.mjs';
 import { testAuthentication } from './auth.mjs';
 import { testMessaging } from './messaging.mjs';
 import { migrate, startPostgres } from './postgres.mjs';
+import { startRabbit, testBroker } from './rabbitmq.mjs';
+
+test('RabbitMQ requires a broker host and an AMQP URL', () => {
+  for (const url of ['amqp://127.0.0.1:5673', 'amqps://broker/veil']) assert.equal(rabbitmqUrl(url), url);
+  for (const invalid of ['', 'amqp:///', 'https://broker']) assert.throws(() => rabbitmqUrl(invalid), /RABBITMQ_URL/);
+});
 
 test('server configuration validates the database URL and HTTP port', () => {
   const url = 'postgresql://localhost:5432/veil';
@@ -66,13 +73,15 @@ test('authentication limits are independent per IP and login and reset after one
   limiter.check('192.0.2.1', 'shared');
 });
 
-test('server integration with a fresh PostgreSQL database', async (t) => {
+test('server integration with PostgreSQL and RabbitMQ', async (t) => {
   const postgres = await startPostgres(t);
+  const broker = await startRabbit(t);
   const originalEnv = process.env;
   t.after(() => { process.env = originalEnv; });
   process.env = {
     ...originalEnv,
     DATABASE_URL: postgres.url,
+    RABBITMQ_URL: broker,
     WEB_ORIGIN: 'https://veil.example',
   };
   const env = { ...process.env, PGSSLMODE: 'require', PGSSLNEGOTIATION: 'direct' };
@@ -99,6 +108,7 @@ test('server integration with a fresh PostgreSQL database', async (t) => {
     assert.deepEqual(await up.json(), { status: 'ok', database: 'up' });
 
     await testMessaging(t, baseUrl, app.get(DatabaseService).pool);
+    await testBroker(t, app.get(FragmentBroker));
 
     postgres.stop();
     const down = await fetch(endpoint);

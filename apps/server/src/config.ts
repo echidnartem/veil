@@ -14,6 +14,14 @@ export function databaseConfig() {
   return { connectionString: databaseUrl(), connectionTimeoutMillis: 3000 };
 }
 
+export function rabbitmqUrl(value = process.env.RABBITMQ_URL): string {
+  const url = value && URL.parse(value);
+  if (!url || !['amqp:', 'amqps:'].includes(url.protocol) || !url.hostname) {
+    throw new Error('RABBITMQ_URL must specify an AMQP broker');
+  }
+  return value;
+}
+
 export function serverHost(value = process.env.HOST): string {
   return value?.trim() || '127.0.0.1';
 }

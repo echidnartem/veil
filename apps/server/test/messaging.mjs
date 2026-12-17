@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { testChatConnections } from './chat-connections.mjs';
 import { testChats } from './chats.mjs';
 import { testContacts } from './contacts.mjs';
+import { testTransfers } from './transfers.mjs';
 
 const password = 'a long test password';
 
@@ -54,5 +55,6 @@ export async function testMessaging(t, baseUrl, pool) {
   await addContact();
   await testChats(t, api, alice, bob, outsider);
   await addContact();
+  await testTransfers(t, api, alice, bob, outsider);
   await testChatConnections(t, api, alice, bob, outsider, pool);
 }

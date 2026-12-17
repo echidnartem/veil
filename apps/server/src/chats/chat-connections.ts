@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 
 import type { ChatCommand } from './chat-command.js';
 import type { Chat } from './chats.service.js';
+import { FragmentTransfers } from './fragment-transfers.js';
 
 export interface ChatConnection {
   socket: WebSocket;
@@ -31,8 +32,16 @@ export class ChatConnections {
   private readonly closed = new Subject<string>();
   readonly closures = this.closed.asObservable();
 
-  closeChat(chatId: string) {
+  constructor(private readonly transfers: FragmentTransfers) {}
+
+  private clearRoom(chatId: string) {
+    const room = this.rooms.get(chatId);
+    if (room) for (const client of room.values()) this.transfers.reset(client);
     this.rooms.delete(chatId);
+  }
+
+  closeChat(chatId: string) {
+    this.clearRoom(chatId);
     this.closed.next(chatId);
   }
 
@@ -44,6 +53,7 @@ export class ChatConnections {
     const room = this.rooms.get(chatId);
     // A replacement may already be connected while the old socket is closing.
     if (room?.get(userId)?.socket !== socket) return;
+    for (const client of room.values()) this.transfers.reset(client);
     room.delete(userId);
     if (room.size === 0) this.rooms.delete(chatId);
     else presence(chatId, room);
@@ -51,6 +61,7 @@ export class ChatConnections {
 
   join(chatId: string, userId: string, socket: WebSocket): ChatConnection {
     const room = this.rooms.get(chatId) ?? new Map<string, ChatConnection>();
+    for (const client of room.values()) this.transfers.reset(client);
     const leave = () => this.remove(chatId, userId, socket);
     const connection: ChatConnection = {
       socket,
@@ -74,10 +85,11 @@ export class ChatConnections {
     const room = this.rooms.get(chat.id);
     if (room?.get(userId) !== client) return client.error('not_connected');
     if (message.type === 'leave') return client.disconnect(1000, 'Left chat');
-    if (message.type === 'key-exchange') {
+    if ('exchangeId' in message) {
       const peerId = userId === chat.creatorId ? chat.contactId : chat.creatorId;
       const peer = room.get(peerId);
       if (!client.exchange || peer?.socket.readyState !== WebSocket.OPEN) return client.error('not_connected');
+      if (message.type !== 'key-exchange') return this.transfers.command(client, peer, userId, message);
       if (client.exchange.sent) return client.error('already_sent');
       client.exchange.sent = true;
       return peer.socket.send(JSON.stringify({ ...message, userId }));
@@ -89,7 +101,7 @@ export class ChatConnections {
       return client.error('invalid_command');
     }
     if (target !== 'both' && !this.connected(chat.id, target)) return client.error('not_connected');
-    if (target === 'both') this.rooms.delete(chat.id);
+    if (target === 'both') this.clearRoom(chat.id);
     for (const [id, participant] of room) {
       if (target === 'both' || target === id) participant.disconnect(4002, 'Disconnected by creator');
     }
