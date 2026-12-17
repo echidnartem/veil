@@ -10,9 +10,7 @@ export function validatePaddingParameters(blockSize: number, scheme: PaddingSche
 }
 
 function fillRandomBytes(bytes: Uint8Array<ArrayBuffer>): void {
-  const { crypto } = globalThis as typeof globalThis & {
-    crypto?: { getRandomValues(bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> };
-  };
+  const { crypto } = globalThis;
   if (!crypto) {
     throw new Error('ISO 10126 padding requires Web Crypto');
   }

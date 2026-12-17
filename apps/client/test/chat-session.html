@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Veil chat session tests</title>
+  <script type="module">
+    import { createBlockCipher } from '@veil/crypto';
+    import { bindChatSession } from '../src/features/chat-session';
+
+    window.joinChat = (chat, userId) => {
+      const socket = new WebSocket(`/ws/chats/${chat.id}`);
+      const state = window.session = { socket, proof: null, cleared: false };
+      let previous;
+      bindChatSession(socket, chat, userId, (key) => {
+        if (key) {
+          previous = key;
+          state.cleared = false;
+          const cipher = createBlockCipher(chat.cipher, key);
+          state.proof = Array.from(cipher.encryptBlock(new Uint8Array(cipher.blockSize)));
+        } else {
+          state.cleared = !previous || previous.every((byte) => byte === 0);
+          state.proof = null;
+        }
+      });
+      socket.onclose = (event) => { state.closeCode = event.code; };
+    };
+  </script>
+</html>

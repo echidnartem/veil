@@ -75,12 +75,12 @@ The browser client depends on `packages/crypto`. Web Worker entry points and Ind
 
 ### 4.1 Session Key Establishment
 
-1. Two clients initiate key establishment for a secret chat.
-2. The backend relays the clients' public Diffie–Hellman exchange values; it does not receive private values or the derived secret.
-3. Each client independently computes the shared secret.
-4. Each client obtains matching local key material for encryption and decryption. The derivation and lifecycle are still to be specified.
+1. When both participants are [connected](#44-chat-connections), the server assigns a fresh UUIDv4 to the pair of sockets. Both clients receive this `exchangeId` in the presence event.
+2. Each client's `bindChatSession` starts a fresh Diffie–Hellman exchange and sends `{"type":"key-exchange","exchangeId":"…","publicValue":"…"}`.
+3. The server checks the exchange ID and public value format. It forwards one value per participant per exchange to the other socket, adding the sender's `userId` from the authenticated session.
+4. Each client accepts the first value from the expected peer for the current exchange, validates it, and derives the [chat session key](cryptography.md#10-chat-session-keys) locally. The private exponents, shared secret, and derived key stay on the clients ([REQ-020](requirements.md#req-020), [REQ-021](requirements.md#req-021)).
 
-This describes the server-mediated protocol required by [REQ-020](requirements.md#req-020) and [REQ-021](requirements.md#req-021). The wording of REQ-021 about “distributing the session key” needs clarification: the approved boundary is to relay public exchange values, while clients derive the secret locally. Diffie–Hellman parameters, validation, derivation, and key lifecycle remain open in [OQ-003](requirements.md#oq-003) and [OQ-004](requirements.md#oq-004). Peer authentication and the threat model remain open in [OQ-016](requirements.md#oq-016).
+The key lives in memory for that pair of connections. If either participant leaves or disconnects, the remaining client clears its key on the next presence event. The client also clears local state on socket closure, socket error, or disposal of the binding. Rejoining starts a new exchange. Clients ignore stale values and discard any key derived after its exchange ends.
 
 ### 4.2 Encrypted Message Transfer
 
@@ -111,7 +111,7 @@ The [REST API](../README.md#contacts-and-chats) stores contact requests and acce
 
 The WebSocket handshake at `/ws/chats/:id` requires an `Origin` matching `WEB_ORIGIN` exactly and a valid session cookie for a participant in an open chat. The server allows one connection per account per chat and checks the session again before executing each command.
 
-A single server instance tracks presence in memory. When a participant connects or disconnects, each connected client receives a JSON snapshot such as `{"type":"presence","chatId":"…","userIds":["…"]}`. The server pings clients every 30 seconds and drops a connection if the previous ping is still unanswered.
+A single server instance tracks presence in memory. When a participant connects or disconnects, each connected client receives a JSON snapshot such as `{"type":"presence","chatId":"…","userIds":["…"],"exchangeId":null}`. The exchange ID is `null` while only one participant is connected. The server pings clients every 30 seconds and drops a connection if the previous ping is still unanswered.
 
 | Action | Effect | WebSocket close code |
 | --- | --- | --- |
@@ -119,8 +119,11 @@ A single server instance tracks presence in memory. When a participant connects 
 | The account session expires, is replaced, or is revoked | All connections for that session close. | 4001 |
 | The creator sends `{"type":"disconnect","target":"<user UUID>"}` or uses `"both"` as the target | The selected participant or both participants disconnect. | 4002 |
 | Either participant calls `POST /chats/:id/close` | Both connections close and the chat permanently enters the `closed` state. | 4003 |
+| The client fails to start an exchange or derive a key | The client closes its own connection. | 4004 |
 
-Send one JSON command at a time, up to 1 KiB each. The server reports a rejected command as `{"type":"error","code":"forbidden"}`, `invalid_command`, or `not_connected`. Participants can rejoin with a valid session while the chat remains open. [OQ-004](requirements.md#oq-004) tracks how these transitions affect chat keys.
+Send each command as a JSON text message of up to 1 KiB. One automatic `key-exchange` and one user command (`leave` or `disconnect`) may overlap within an exchange. The server processes them in arrival order. A participant can still leave if the peer disconnects or rejoins during the session check.
+
+The server reports a rejected command as `{"type":"error","code":"forbidden"}`. Other codes include `invalid_command`, `not_connected`, `stale_exchange`, and `already_sent`. Participants can rejoin with a valid session while the chat remains open. See [Session Key Establishment](#41-session-key-establishment) for the effect on chat keys.
 
 ## 5. Key Architectural Decisions
 
@@ -154,6 +157,6 @@ Send one JSON command at a time, up to 1 KiB each. The server reports a rejected
 - Client session secrets and message plaintext stay outside the backend and RabbitMQ. The backend relays public exchange values and ciphertext; IndexedDB is the chosen local history store.
 - Web Workers are used where practical for suitable client-side operations. PostgreSQL holds server-owned metadata, not the client's message history.
 
-Unauthenticated Diffie–Hellman alone does not protect against an active man-in-the-middle attack. This document does not claim peer authentication, authenticated encryption, or production-grade security; these depend on decisions still open in [OQ-016](requirements.md#oq-016).
+The design assumes HTTPS and WSS and trusts the server to identify participants and relay their public values faithfully. A server that substitutes those values could establish a separate key with each client. Veil provides no independent peer authentication, key confirmation, or end-to-end message integrity. Further security requirements remain open in [OQ-016](requirements.md#oq-016).
 
 The SRS records the approved platform and technology choices in [OQ-013](requirements.md#oq-013). Significant later decisions should be recorded in [ADRs](decisions/README.md) and reflected here when accepted.

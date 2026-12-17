@@ -1,10 +1,13 @@
 import {
   createBlockCipher,
+  createKeyExchange,
   createPayloadDecryptor,
   createPayloadEncryptor,
   type BlockCipher,
   type CipherId,
   type CipherProfile,
+  type KeyExchange,
+  type KeyExchangeContext,
   type PayloadTransform,
 } from '@veil/crypto';
 
@@ -50,3 +53,16 @@ createPayloadDecryptor(cipher, { mode: 'cbc', iv: block });
 
 // @ts-expect-error CTR does not accept padding.
 createPayloadEncryptor(cipher, { mode: 'ctr', iv: block, padding: 'pkcs7' });
+
+declare const context: KeyExchangeContext;
+const exchange: KeyExchange = createKeyExchange();
+const publicValue: string = exchange.publicValue;
+declare const peer: KeyExchange;
+const chatKey: Promise<Uint8Array<ArrayBuffer>> = exchange.deriveKey(peer.publicValue, context);
+exchange.destroy();
+
+// @ts-expect-error A private exponent is never part of the public API.
+exchange.privateValue;
+
+// @ts-expect-error Derivation requires the chat and participant context.
+exchange.deriveKey(publicValue);

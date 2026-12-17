@@ -59,7 +59,9 @@ All endpoints below require the session cookie. Send request bodies as JSON.
 
 Use the user ID from `GET /contacts` as `contactId`. For either `rc5` or `rc6`, follow the [mode and padding rules](docs/cryptography.md#7-mode-and-padding-compatibility). Select `zeros`, `ansi-x923`, `pkcs7`, or `iso10126` for `ecb`, `cbc`, and `pcbc`. Omit `padding` for `cfb`, `ofb`, `ctr`, and `random-delta`. The server returns `padding: null` for those modes.
 
-Connect to [`/ws/chats/:id`](docs/architecture.md#44-chat-connections) for presence and disconnect events. Key exchange and encrypted message delivery are still planned.
+Connect to [`/ws/chats/:id`](docs/architecture.md#44-chat-connections) for presence, key exchange, and disconnect events. Call `bindChatSession(socket, chat, userId, onKeyChange)` before the socket opens. Once both participants connect, each client derives a [16-byte chat key](docs/cryptography.md#10-chat-session-keys). The callback receives the key or `null` when the exchange ends. Stop using the key on disconnect. Rejoining starts a new exchange.
+
+The client trusts the server to relay public values faithfully. Independent peer authentication and encrypted message delivery are still pending.
 
 ### Tests
 
@@ -71,4 +73,4 @@ pnpm test
 
 The root command runs the crypto and server tests with Node.js's built-in `node:test` runner, checks the crypto package's TypeScript API contract, and type-checks the browser client.
 
-Run `pnpm test:browser` separately to test [file processing in Web Workers](docs/cryptography.md#9-file-processing-in-web-workers). The tests use Playwright's Chromium or a local Google Chrome installation. If neither is available, run `pnpm --filter @veil/client exec playwright install chromium` first.
+Run `pnpm test:browser` separately to test [file processing in Web Workers](docs/cryptography.md#9-file-processing-in-web-workers) and [chat key exchange](docs/architecture.md#41-session-key-establishment). The latter runs two isolated browser sessions against a local NestJS server and a temporary PostgreSQL instance. The tests use Playwright's Chromium or a local Google Chrome installation. If neither is available, run `pnpm --filter @veil/client exec playwright install chromium` first.

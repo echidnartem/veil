@@ -19,7 +19,7 @@ function postgresBin() {
   return ''; // Look up PostgreSQL in PATH.
 }
 
-async function freePort() {
+export async function freePort() {
   const socket = createServer();
   await new Promise((resolve, reject) => {
     socket.once('error', reject);
@@ -28,6 +28,11 @@ async function freePort() {
   const { port } = socket.address();
   await new Promise((resolve) => socket.close(resolve));
   return port;
+}
+
+export function migrate(env = process.env) {
+  const script = fileURLToPath(new URL('../dist/migrate.js', import.meta.url));
+  execFileSync(process.execPath, [script], { env, windowsHide: true });
 }
 
 export async function startPostgres(t) {

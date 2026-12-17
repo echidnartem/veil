@@ -6,10 +6,15 @@ import { Subscription } from 'rxjs';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { sessionHash, SessionService } from '../auth/session.service.js';
+import { parseChatCommand, type ChatCommand } from './chat-command.js';
 import { ChatConnections, type ChatConnection } from './chat-connections.js';
 import { ChatsService, type Chat } from './chats.service.js';
 
 const path = /^\/ws\/chats\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i;
+
+function commandKind(command: ChatCommand) {
+  return command.type === 'key-exchange' ? 'exchange' : 'control';
+}
 
 function reject(socket: Duplex, status: number) {
   if (!socket.writable) return;
@@ -108,27 +113,44 @@ export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
 
   private listen(client: ChatConnection, chat: Chat, userId: string, hash: Buffer) {
     const { socket } = client;
-    let busy = false;
+    let pending: { exchange: ChatConnection['exchange']; commands: ChatCommand[] } | undefined;
     socket.on('message', async (data, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return;
-      if (busy) return client.disconnect(1008, 'Command in progress');
       if (binary) return client.disconnect(1003, 'Expected JSON text');
-      let command: unknown;
-      try {
-        command = JSON.parse(data.toString());
-      } catch {
-        return socket.send(JSON.stringify({ type: 'error', code: 'invalid_command' }));
+      const command = parseChatCommand(data.toString());
+      if (!command) return client.error('invalid_command');
+      const { exchange } = client;
+      if (command.type === 'key-exchange') {
+        if (!exchange) return client.error('not_connected');
+        if (command.exchangeId !== exchange.id) return client.error('stale_exchange');
       }
-      busy = true;
+
+      // Allow one automatic key exchange and one user command in arrival order.
+      if (pending?.exchange === exchange) {
+        if (pending.commands.some((item) => commandKind(item) === commandKind(command))) {
+          return client.disconnect(1008, 'Command in progress');
+        }
+        pending.commands.push(command);
+        return;
+      }
+      const batch = { exchange, commands: [command] };
+      pending = batch;
       try {
-        const user = await this.sessions.lookup(hash);
-        if (socket.readyState !== WebSocket.OPEN) return;
-        if (user?.id !== userId) return client.disconnect(4001, 'Session ended');
-        this.connections.command(chat, userId, client, command);
+        for (const item of batch.commands) {
+          const user = await this.sessions.lookup(hash);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (user?.id !== userId) return client.disconnect(4001, 'Session ended');
+          if (item.type !== 'leave' && client.exchange !== exchange) {
+            client.error('stale_exchange');
+            continue;
+          }
+          this.connections.command(chat, userId, client, item);
+          if (socket.readyState !== WebSocket.OPEN) return;
+        }
       } catch {
-        client.disconnect(1011, 'Command failed');
+        if (client.exchange === exchange) client.disconnect(1011, 'Command failed');
       } finally {
-        busy = false;
+        if (pending === batch) pending = undefined;
       }
     });
   }

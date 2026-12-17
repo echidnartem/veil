@@ -14,6 +14,7 @@
 7. [Mode and padding compatibility](#7-mode-and-padding-compatibility)
 8. [Incremental encryption and decryption](#8-incremental-encryption-and-decryption)
 9. [File processing in Web Workers](#9-file-processing-in-web-workers)
+10. [Chat session keys](#10-chat-session-keys)
 
 ## 1. Overview
 
@@ -304,3 +305,31 @@ Before reading the file, ECB, CBC and PCBC decryption reject ciphertext whose si
 **Zeros.** Only this padding scheme adds a file header. The first eight plaintext bytes encode the unpadded frame length, including the header, as an unsigned big-endian integer. Decryption removes the header and preserves trailing zero bytes in the file. For parallel decryption, the worker processing the final chunk reads the first block to recover the length.
 
 **Progress and cancellation.** The optional `onProgress(done, total)` reports input bytes after each chunk's output has been written. The client closes the destination on success and aborts it on failure or cancellation. Pass an `AbortSignal` as `signal` to cancel the operation before closing starts. Cancellation stops the workers and signals the destination to abort, even during a pending write. A sink that ignores the signal may finish that write after the operation rejects. Use a destination that can discard partial writes and wait for the promise to resolve before publishing the result.
+
+## 10. Chat session keys
+
+**Diffie–Hellman.** Both clients use the fixed `ffdhe3072` group from [RFC 7919, Appendix A.2](https://www.rfc-editor.org/rfc/rfc7919.html#appendix-A.2). Its estimated strength is close to the default 128-bit cipher keys, and a public value fits in one 1 KiB WebSocket command. The 3072-bit prime $p$, generator $g=2$, and subgroup order $q=(p-1)/2$ are known in advance. Peers exchange only public values. The core implements modular exponentiation in TypeScript using `bigint`.
+
+For each [exchange](architecture.md#41-session-key-establishment), `createKeyExchange()` draws 40 bytes from Web Crypto, sets the high bit of the first byte, and reads the result as an unsigned big-endian private exponent $x$. Encode $g^x \bmod p$ as exactly 768 lowercase hexadecimal digits, including leading zeros.
+
+`deriveKey(peerPublicValue, context)` accepts a peer value $Y$ in the same format only if it differs from the local public value, $1 < Y < p-1$, and $Y^q \bmod p = 1$ ([subgroup validation](https://www.rfc-editor.org/rfc/rfc2631.html#section-2.1.5)). It also checks lowercase UUIDs, distinct participants, local membership, the cipher, and [mode and padding compatibility](#7-mode-and-padding-compatibility). Each attempt consumes the exponent, even on failure. Call `destroy()` to abandon an unused exchange.
+
+**Key derivation.** Both clients put the chat creator first, regardless of connection or message order. Serialize this array with `JSON.stringify` without extra whitespace. Use the chat's lowercase algorithm IDs and JSON `null` for no padding.
+
+```ts
+const transcript = JSON.stringify([
+  'veil/chat-key/v1', chatId, creatorId, contactId, cipher, mode, padding,
+  creatorPublicValue, contactPublicValue,
+]);
+```
+
+Use Web Crypto's HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html)) with these inputs.
+
+| Parameter | Value |
+| --- | --- |
+| Input key material | $Y^x \bmod p$ as 384 unsigned big-endian bytes, padded on the left with zeros |
+| Salt | UTF-8 bytes of the server's `exchangeId` UUID string, including hyphens |
+| Info | Raw 32-byte SHA-256 digest of the UTF-8 transcript |
+| Output | One 16-byte key for the selected default RC5 or RC6 profile |
+
+The client keeps the key in memory for the [current connection pair](architecture.md#41-session-key-establishment) and overwrites the key buffer when that session ends. JavaScript provides no guarantee of constant-time `bigint` operations or complete erasure of secrets.

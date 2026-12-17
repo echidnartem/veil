@@ -1,11 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { Subject } from 'rxjs';
 import { WebSocket } from 'ws';
 
+import type { ChatCommand } from './chat-command.js';
 import type { Chat } from './chats.service.js';
 
 export interface ChatConnection {
   socket: WebSocket;
+  exchange: { id: string; sent: boolean } | null;
+  error(code: string): void;
   disconnect(code: number, reason: string): void;
 }
 
@@ -13,8 +17,12 @@ type Room = Map<string, ChatConnection>;
 
 function presence(chatId: string, room: Room) {
   const members = [...room].filter(([, { socket }]) => socket.readyState === WebSocket.OPEN);
-  const event = JSON.stringify({ type: 'presence', chatId, userIds: members.map(([id]) => id) });
-  for (const [, { socket }] of members) socket.send(event);
+  const exchangeId = members.length === 2 ? randomUUID() : null;
+  const event = JSON.stringify({ type: 'presence', chatId, userIds: members.map(([id]) => id), exchangeId });
+  for (const [, client] of members) {
+    client.exchange = exchangeId ? { id: exchangeId, sent: false } : null;
+    client.socket.send(event);
+  }
 }
 
 @Injectable()
@@ -46,6 +54,10 @@ export class ChatConnections {
     const leave = () => this.remove(chatId, userId, socket);
     const connection: ChatConnection = {
       socket,
+      exchange: null,
+      error(code) {
+        socket.send(JSON.stringify({ type: 'error', code }));
+      },
       disconnect(code, reason) {
         socket.close(code, reason);
         leave();
@@ -58,22 +70,25 @@ export class ChatConnections {
     return connection;
   }
 
-  command(chat: Chat, userId: string, client: ChatConnection, message: unknown) {
-    const error = (code: string) => client.socket.send(JSON.stringify({ type: 'error', code }));
-    if (!message || typeof message !== 'object' || !('type' in message)) {
-      return error('invalid_command');
-    }
+  command(chat: Chat, userId: string, client: ChatConnection, message: ChatCommand) {
+    const room = this.rooms.get(chat.id);
+    if (room?.get(userId) !== client) return client.error('not_connected');
     if (message.type === 'leave') return client.disconnect(1000, 'Left chat');
-    if (message.type !== 'disconnect' || !('target' in message)) return error('invalid_command');
-    if (userId !== chat.creatorId) return error('forbidden');
+    if (message.type === 'key-exchange') {
+      const peerId = userId === chat.creatorId ? chat.contactId : chat.creatorId;
+      const peer = room.get(peerId);
+      if (!client.exchange || peer?.socket.readyState !== WebSocket.OPEN) return client.error('not_connected');
+      if (client.exchange.sent) return client.error('already_sent');
+      client.exchange.sent = true;
+      return peer.socket.send(JSON.stringify({ ...message, userId }));
+    }
+    if (userId !== chat.creatorId) return client.error('forbidden');
 
     const { target } = message;
     if (target !== 'both' && target !== chat.creatorId && target !== chat.contactId) {
-      return error('invalid_command');
+      return client.error('invalid_command');
     }
-    const room = this.rooms.get(chat.id);
-    if (room?.get(userId) !== client) return error('not_connected');
-    if (target !== 'both' && !this.connected(chat.id, target)) return error('not_connected');
+    if (target !== 'both' && !this.connected(chat.id, target)) return client.error('not_connected');
     if (target === 'both') this.rooms.delete(chat.id);
     for (const [id, participant] of room) {
       if (target === 'both' || target === id) participant.disconnect(4002, 'Disconnected by creator');

@@ -1,27 +1,15 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import { NestFactory } from '@nestjs/core';
 
-import { AppModule } from '../dist/app.module.js';
 import { AuthRateLimiter } from '../dist/auth/auth-rate-limiter.js';
 import { databaseUrl, serverHost, serverPort, webOrigin } from '../dist/config.js';
 import { DatabaseService } from '../dist/database/database.service.js';
+import { withServer } from './app.mjs';
 import { testAuthentication } from './auth.mjs';
 import { testMessaging } from './messaging.mjs';
-import { startPostgres } from './postgres.mjs';
-
-async function withServer(run) {
-  const app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
-  try {
-    await app.listen(0, '127.0.0.1');
-    await run(await app.getUrl(), app);
-  } finally {
-    await app.close();
-  }
-}
+import { migrate, startPostgres } from './postgres.mjs';
 
 test('server configuration validates the database URL and HTTP port', () => {
   const url = 'postgresql://localhost:5432/veil';
@@ -88,9 +76,8 @@ test('server integration with a fresh PostgreSQL database', async (t) => {
     WEB_ORIGIN: 'https://veil.example',
   };
   const env = { ...process.env, PGSSLMODE: 'require', PGSSLNEGOTIATION: 'direct' };
-  for (let i = 0; i < 2; i++) {
-    execFileSync(process.execPath, ['dist/migrate.js'], { env, windowsHide: true });
-  }
+  migrate(env);
+  migrate(env);
 
   await withServer(async (baseUrl, app) => {
     const { pool } = app.get(DatabaseService);

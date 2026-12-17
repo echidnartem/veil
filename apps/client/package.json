@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --project tsconfig.json",
-    "test:browser": "node --test test/file-crypto.test.mjs"
+    "test:browser": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@veil/crypto": "workspace:*"
