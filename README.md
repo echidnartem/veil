@@ -24,6 +24,23 @@ The server checks PostgreSQL before listening on `HOST` and `PORT` (default `127
 
 **Migrations.** Run `pnpm --filter @veil/server db:migrate` before starting the server on a new database and after adding migrations. The first migration creates the `veil` schema. The runner records applied files in `public.veil_migrations` and skips them on subsequent runs. Add new timestamped SQL files to [`apps/server/migrations`](apps/server/migrations) and leave applied migrations unchanged.
 
+### Authentication
+
+Send JSON with `login` and `password` to register or sign in. The server trims and lowercases logins and normalizes them to NFC. A login must start with a letter or number and contain 3–32 letters, numbers, dots, underscores, or hyphens. Registration accepts passwords of 15–128 Unicode code points and preserves whitespace.
+
+| Endpoint | Success | Common errors |
+| --- | --- | --- |
+| `POST /auth/register` | 201 with `{ id, login }` | 400 for invalid fields, 409 for a duplicate login, 429 for too many attempts |
+| `POST /auth/login` | 200 with `{ id, login }` and a session cookie | 401 for invalid credentials, 409 for a concurrent session replacement, 429 for too many attempts |
+| `GET /auth/me` | 200 with the signed-in user | 401 for a missing, invalid, or expired session |
+| `POST /auth/logout` | 204 and a cleared cookie | 403 for a foreign origin |
+
+Registration and sign-in are separate steps. Use the same browser session for subsequent requests. The [session](docs/architecture.md#43-account-authentication) lasts eight hours. If two tabs replace the same session, one request returns 409 and leaves the cookie unchanged. After both requests finish, check `GET /auth/me` to see the current user. If the browser missed the new cookie and still gets 401, use `POST /auth/logout` to clear the stale cookie before signing in again.
+
+Registration and sign-in share limits of 30 attempts per IP address and 10 per normalized login in one-minute windows. Both successful and failed attempts count after input validation. Each server process keeps its own counters. Behind a reverse proxy, the server sees the proxy address by default, so clients of that proxy share the IP limit.
+
+Serve the UI and API on the same origin or proxy API requests through the UI server. When a browser supplies an `Origin` header, it must match `WEB_ORIGIN` exactly. This defaults to `http://127.0.0.1` with the configured server port. HTTP is allowed only when both `HOST` and the web origin use loopback. For other deployments, serve the application over HTTPS and set `WEB_ORIGIN` to its public HTTPS origin.
+
 ### Tests
 
 The server smoke test starts an isolated PostgreSQL instance on a free local port and removes it afterwards. Install PostgreSQL locally and put `initdb` and `pg_ctl` on `PATH` or set `PG_BIN` to their directory. On Windows the test also checks the standard PostgreSQL installation directory. The test runs independently of Compose and the development database.

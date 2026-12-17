@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from '../dist/app.module.js';
-import { databaseUrl, serverHost, serverPort } from '../dist/config.js';
+import { AuthRateLimiter } from '../dist/auth/auth-rate-limiter.js';
+import { databaseUrl, serverHost, serverPort, webOrigin } from '../dist/config.js';
 import { DatabaseService } from '../dist/database/database.service.js';
+import { testAuthentication } from './auth.mjs';
 import { startPostgres } from './postgres.mjs';
 
 test('server configuration validates the database URL and HTTP port', () => {
@@ -28,14 +30,52 @@ test('blank hosts use loopback and explicit bind addresses are preserved', () =>
   assert.equal(serverHost(' 0.0.0.0 '), '0.0.0.0');
 });
 
-test('a fresh PostgreSQL database migrates once and health reflects connectivity', async (t) => {
+test('authentication requires an exact web origin and HTTPS outside loopback', () => {
+  assert.equal(webOrigin('http://localhost:3000', '127.0.0.1'), 'http://localhost:3000');
+  assert.equal(webOrigin('https://veil.example', '0.0.0.0'), 'https://veil.example');
+  assert.throws(() => webOrigin('http://localhost:3000', '0.0.0.0'), /HTTPS/);
+  for (const origin of ['https://veil.example/path', 'http://veil.example', 'null', '*']) {
+    assert.throws(() => webOrigin(origin, '127.0.0.1'), /WEB_ORIGIN/);
+  }
+});
+
+test('the default web origin omits the standard HTTP port', (t) => {
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  process.env = { ...original, HOST: '127.0.0.1', PORT: '80' };
+  delete process.env.WEB_ORIGIN;
+  assert.equal(webOrigin(), 'http://127.0.0.1');
+  process.env.PORT = '3000';
+  assert.equal(webOrigin(), 'http://127.0.0.1:3000');
+});
+
+test('authentication limits are independent per IP and login and reset after one minute', (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const limiter = new AuthRateLimiter();
+  const limited = (error) => error.getStatus() === 429;
+  for (let i = 0; i < 30; i++) limiter.check('192.0.2.1', `user${i}`);
+  assert.throws(() => limiter.check('192.0.2.1', 'another'), limited);
+
+  now = 1000;
+  for (let i = 0; i < 10; i++) limiter.check(`192.0.2.${i + 2}`, 'shared');
+  assert.throws(() => limiter.check('192.0.2.12', 'shared'), limited);
+  now = 60_000;
+  limiter.check('192.0.2.1', 'another');
+  assert.throws(() => limiter.check('192.0.2.1', 'shared'), limited);
+  now = 61_000;
+  limiter.check('192.0.2.1', 'shared');
+});
+
+test('server integration with a fresh PostgreSQL database', async (t) => {
   const postgres = await startPostgres(t);
-  const originalUrl = process.env.DATABASE_URL;
-  t.after(() => {
-    if (originalUrl === undefined) delete process.env.DATABASE_URL;
-    else process.env.DATABASE_URL = originalUrl;
-  });
-  process.env.DATABASE_URL = postgres.url;
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+  process.env = {
+    ...originalEnv,
+    DATABASE_URL: postgres.url,
+    WEB_ORIGIN: 'https://veil.example',
+  };
   const env = { ...process.env, PGSSLMODE: 'require', PGSSLNEGOTIATION: 'direct' };
   for (let i = 0; i < 2; i++) {
     execFileSync(process.execPath, ['dist/migrate.js'], { env, windowsHide: true });
@@ -52,10 +92,13 @@ test('a fresh PostgreSQL database migrates once and health reflects connectivity
     const migrations = readdirSync('migrations').filter((name) => name.endsWith('.sql'));
     assert.deepEqual(rows, [{ schema: 'veil', migrations: migrations.length }]);
 
-    const endpoint = new URL('/health', await app.getUrl());
+    const baseUrl = await app.getUrl();
+    const endpoint = new URL('/health', baseUrl);
     const up = await fetch(endpoint);
     assert.equal(up.status, 200);
     assert.deepEqual(await up.json(), { status: 'ok', database: 'up' });
+
+    await testAuthentication(t, baseUrl, pool, app.get(AuthRateLimiter));
 
     postgres.stop();
     const down = await fetch(endpoint);

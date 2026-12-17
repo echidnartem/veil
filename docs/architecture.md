@@ -95,6 +95,18 @@ This describes the server-mediated protocol required by [REQ-020](requirements.m
 
 The fragment format, delivery boundary, acknowledgments, retries, ordering, reconnect behavior, and cancellation semantics are future decisions ([OQ-010](requirements.md#oq-010), [OQ-011](requirements.md#oq-011), [OQ-015](requirements.md#oq-015)). This workflow does not assume a particular queue topology or transport endpoint.
 
+### 4.3 Account Authentication
+
+PostgreSQL enforces unique logins in `veil.users`. Registration uses the asynchronous Node.js scrypt implementation with a fresh 16-byte salt, a 32-byte output, and the [OWASP scrypt parameters](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt) selected in [OQ-009](requirements.md#oq-009). The stored record contains the algorithm, cost parameters, salt, and hash. Verification compares the derived bytes with `timingSafeEqual`.
+
+Registration and sign-in share an in-memory rate limiter per server process. It checks the IP address and normalized login before a database query or scrypt operation. The [request limits](../README.md#authentication) leave session lookup and sign-out available.
+
+Sign-in generates a random 32-byte token. The browser receives it in a host-only `veil_session` cookie with `HttpOnly`, `SameSite=Strict`, and `Path=/`. HTTPS origins also use `Secure`. The server stores the token's SHA-256 digest, user ID, and timestamps in `veil.sessions`. Account sessions are independent of the keys used to encrypt chat messages.
+
+Protected REST endpoints resolve the cookie through `SessionService.currentUser`. Every lookup checks the eight-hour deadline in PostgreSQL. Activity does not extend it. Sign-in replaces the presented session and clears expired rows. The unique `rotated_from` column holds the previous token's digest so only one concurrent request can replace it. A conflicting request returns 409 without setting a cookie. Independent sign-ins use NULL and can coexist. Sign-out deletes the current session and clears the cookie. Other devices stay signed in.
+
+The planned WebSocket gateway will check the browser's `Origin` against `WEB_ORIGIN` and use the same cookie lookup at the handshake. It must recheck authorization for protected events and disconnect expired or revoked sessions. The server takes the user ID from the session.
+
 ## 5. Key Architectural Decisions
 
 | Decision | Choice | Rationale |

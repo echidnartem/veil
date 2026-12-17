@@ -25,3 +25,18 @@ export function serverPort(value = process.env.PORT ?? '3000'): number {
   }
   return port;
 }
+
+export function webOrigin(
+  value = process.env.WEB_ORIGIN ?? new URL(`http://127.0.0.1:${serverPort()}`).origin,
+  host = serverHost(),
+): string {
+  const url = URL.parse(value);
+  if (!url || url.origin !== value || !['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('WEB_ORIGIN must be an HTTP or HTTPS origin without a path');
+  }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'];
+  if (url.protocol === 'http:' && (!loopback.includes(url.hostname) || !loopback.includes(host))) {
+    throw new Error('WEB_ORIGIN requires HTTPS outside local development');
+  }
+  return url.origin;
+}
