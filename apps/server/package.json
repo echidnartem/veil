@@ -1,0 +1,26 @@
+{
+  "name": "@veil/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "typecheck": "tsc --project tsconfig.json --noEmit",
+    "start": "pnpm run build && node --env-file-if-exists=.env dist/main.js",
+    "db:migrate": "pnpm run build && node --env-file-if-exists=.env dist/migrate.js",
+    "test": "pnpm run build && node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@nestjs/common": "12.7.2",
+    "@nestjs/core": "12.7.2",
+    "@nestjs/platform-express": "12.7.2",
+    "node-pg-migrate": "9.0.1",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -129,4 +129,4 @@ The fragment format, delivery boundary, acknowledgments, retries, ordering, reco
 
 Unauthenticated Diffie–Hellman alone does not protect against an active man-in-the-middle attack. This document does not claim peer authentication, authenticated encryption, or production-grade security; these depend on decisions still open in [OQ-016](requirements.md#oq-016).
 
-The SRS still lists the platform and technology choices as open in [OQ-013](requirements.md#oq-013). This document records the subsequently approved initial choices; the SRS can be reconciled separately. Significant later decisions should be recorded in [ADRs](decisions/README.md) and reflected here when accepted.
+The SRS records the approved platform and technology choices in [OQ-013](requirements.md#oq-013). Significant later decisions should be recorded in [ADRs](decisions/README.md) and reflected here when accepted.
