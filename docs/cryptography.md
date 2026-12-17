@@ -15,6 +15,7 @@
 8. [Incremental encryption and decryption](#8-incremental-encryption-and-decryption)
 9. [File processing in Web Workers](#9-file-processing-in-web-workers)
 10. [Chat session keys](#10-chat-session-keys)
+11. [Message frames](#11-message-frames)
 
 ## 1. Overview
 
@@ -221,6 +222,12 @@ PCBC starts with the IV as feedback and uses the XOR of the previous plaintext a
 
 **IV encoding.** Every [ciphertext fragment](architecture.md#42-encrypted-message-transfer) carries the same `iv` field for the whole message. Use JSON `null` for ECB. For all other modes, encode the original IV or initial counter block in byte order as lowercase hexadecimal, preserving leading zeros. RC5 uses 16 digits (8 bytes) and RC6 uses 32 digits (16 bytes). For Random Delta, the last byte must be odd.
 
+**IV generation.** The client creates a new IV generator for each [chat session key](#10-chat-session-keys). One bit separates the two senders. The creator sets it to zero and the contact sets it to one.
+
+- **CBC, PCBC, CFB, OFB.** Generate a random IV with Web Crypto, set the high bit of the first byte to the sender bit, and reject repeats under this key.
+- **CTR.** The first four bytes hold the sender bit followed by a 31-bit message sequence in big-endian order. The sequence starts at a random offset and advances modulo $2^{31}$. The remaining bytes start at zero, including the block counter. After $2^{31}$ allocations the sender must reconnect.
+- **Random Delta.** Generate a random initial counter and an odd step. Put the sender bit in the high bit of the step and reject repeated steps under this key.
+
 Fragment boundaries do not restart the cipher or advance the IV on the wire. The mode API checks per-call constraints. It cannot detect reuse across messages, and these modes do not authenticate the IV or ciphertext.
 
 ### Random Delta
@@ -237,7 +244,7 @@ Encode $I_i$ in the first half of the cipher block and keep $\Delta$ in the seco
 
 For example, $I_0=10$ and $\Delta=7$ give counters 10, 17, 24, 31, and 38. The core permits modular wraparound and rejects more than $2^l$ blocks per message because the next counter would repeat.
 
-Under one key, distinct steps give disjoint encoded counter blocks. Messages with the same step can overlap even when their initial counters differ. The client must prevent overlap across messages and directions. A random IV by itself does not enforce that rule. The session protocol must also keep Random Delta's cipher inputs separate from those of other counter based modes, for example by using separate keys.
+Under one key, distinct steps give disjoint encoded counter blocks. Messages with the same step can overlap even when their initial counters differ. The sender bit and step check prevent this overlap. The [key derivation](#10-chat-session-keys) also binds each key to the selected mode.
 
 ## 7. Mode and padding compatibility
 
@@ -304,7 +311,7 @@ Workers read 256 KiB chunks. The client schedules at most one chunk per worker i
 
 Before reading the file, ECB, CBC and PCBC decryption reject ciphertext whose size is not a multiple of the block size. For CTR and Random Delta, `counterIvForRange(mode, iv, blockOffset, blockCount)` checks the range against the original counter capacity. Count a partial final block once. Splitting a file cannot extend the CTR counter or the Random Delta period.
 
-**Zeros.** Only this padding scheme adds a file header. The first eight plaintext bytes encode the unpadded frame length, including the header, as an unsigned big-endian integer. Decryption removes the header and preserves trailing zero bytes in the file. For parallel decryption, the worker processing the final chunk reads the first block to recover the length.
+**Zeros.** Only this padding scheme adds an eight-byte prefix to the input. It encodes the unpadded length, including the prefix, as an unsigned big-endian integer. Decryption removes the prefix and preserves trailing zero bytes. For parallel decryption, the worker processing the final chunk reads the first block to recover the length.
 
 **Progress and cancellation.** The optional `onProgress(done, total)` reports input bytes after each chunk's output has been written. The client closes the destination on success and aborts it on failure or cancellation. Pass an `AbortSignal` as `signal` to cancel the operation before closing starts. Cancellation stops the workers and signals the destination to abort, even during a pending write. A sink that ignores the signal may finish that write after the operation rejects. Use a destination that can discard partial writes and wait for the promise to resolve before publishing the result.
 
@@ -334,4 +341,16 @@ Use Web Crypto's HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869
 | Info | Raw 32-byte SHA-256 digest of the UTF-8 transcript |
 | Output | One 16-byte key for the selected default RC5 or RC6 profile |
 
-The client keeps the key in memory for the [current connection pair](architecture.md#41-session-key-establishment) and overwrites the key buffer when that session ends. JavaScript provides no guarantee of constant-time `bigint` operations or complete erasure of secrets.
+The client keeps the key in memory for the [current connection pair](architecture.md#41-session-key-establishment) and overwrites the session key buffer when that session ends. [Decryption jobs](architecture.md#42-encrypted-message-transfer) for fully received messages can outlive the sender's connection. Their key copies stay in memory only for processing those messages. JavaScript provides no guarantee of constant-time `bigint` operations or complete erasure of secrets.
+
+## 11. Message frames
+
+The client encrypts the entire frame, including the file name and media type, before [fragmentation](architecture.md#42-encrypted-message-transfer). Each frame contains three fields in order.
+
+| Field | Encoding |
+| --- | --- |
+| Header length | Four-byte unsigned big-endian integer counting only the JSON bytes |
+| Header | UTF-8 JSON, up to 4 KiB. All messages carry `v` (1), `id` (lowercase UUIDv4), `kind` (`text` or `file`), and `size` (body bytes). Files also carry `name` and `type`. |
+| Body | UTF-8 text up to 64 KiB or raw file bytes up to 256 MiB |
+
+With Zeros padding, the [eight-byte length prefix](#9-file-processing-in-web-workers) precedes the frame. After decryption and unpadding, the receiver checks the header fields and body length before decoding text or constructing a `File`. The frame ID identifies a message in [local history](architecture.md#45-local-message-history) independently of the transport's `transferId`.

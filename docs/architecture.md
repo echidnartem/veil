@@ -36,7 +36,7 @@ flowchart LR
     S <-->|"accounts, contacts, chat metadata"| P[(PostgreSQL)]
 ```
 
-Clients communicate with the backend only; the backend owns both RabbitMQ connections. The diagram shows logical responsibilities, not a deployment or process layout.
+Only the backend connects to RabbitMQ. NestJS serves the built client from `apps/client/dist/web` at `http://127.0.0.1:3000` by default. For development, Vite can serve the client at `http://127.0.0.1:5173` and proxy REST and WebSocket traffic to NestJS. Set `WEB_ORIGIN` to the origin the browser uses.
 
 ## 3. Component Responsibilities
 
@@ -52,22 +52,26 @@ Clients communicate with the backend only; the backend owns both RabbitMQ connec
 
 Within the modular monolith, account, contact, chat, key-exchange coordination, and delivery responsibilities can remain separate modules. Domain and application logic should depend on interfaces where external services or storage are involved; adapters connect those interfaces to NestJS, RabbitMQ, and PostgreSQL. Exact package boundaries remain implementation decisions.
 
-The planned pnpm workspace groups deployable applications under `apps/` and independent libraries under `packages/`.
+The pnpm workspace groups deployable applications under `apps/` and independent libraries under `packages/`. The browser client follows Feature-Sliced Design.
 
 ```text
 veil/
 ├── apps/
-│   ├── client/       # React and Vite browser client
-│   └── server/       # NestJS backend
+│   ├── client/src/
+│   │   ├── app/                   # React entry point and account session
+│   │   ├── pages/                 # Authentication and messenger screens
+│   │   ├── widgets/conversation/  # Chat connection and message processing
+│   │   ├── features/              # Key exchange, file encryption, and transfers
+│   │   ├── entities/message/      # Message types and IndexedDB history
+│   │   └── shared/                # REST client and UI components
+│   └── server/                    # NestJS backend
 ├── packages/
-│   └── crypto/       # TypeScript cryptographic core and its tests
+│   └── crypto/                    # TypeScript cryptographic core and its tests
 ├── docs/
-│   └── decisions/   # Architecture decision records
+│   └── decisions/                 # Architecture decision records
 ├── package.json
 └── pnpm-workspace.yaml
 ```
-
-Feature-Sliced Design (FSD) is the proposed approach for organizing client code. Layers and slices will be added as screens and features are implemented.
 
 The browser client depends on `packages/crypto`. Web Worker entry points and IndexedDB access belong in `apps/client`. The crypto package has no application dependencies and can be tested independently. The server coordinates key exchange and delivers ciphertext without importing the crypto package.
 
@@ -84,7 +88,9 @@ The key lives in memory for that pair of connections. If either participant leav
 
 ### 4.2 Encrypted Message Transfer
 
-The sender encrypts the message locally and splits the ciphertext into fragments. The server accepts transfers once both participants have sent their [public values](#41-session-key-establishment). Each direction allows one active transfer and one unacknowledged fragment at a time.
+The sender waits for a session key, encrypts the [message frame](cryptography.md#11-message-frames) locally, and splits the ciphertext into fragments. The server accepts transfers once both participants have sent their [public values](#41-session-key-establishment). Each direction allows one active transfer and one unacknowledged fragment at a time.
+
+**Browser limits.** Text is limited to 64 KiB of UTF-8 and attachments to 256 MiB each. [Web Workers](cryptography.md#9-file-processing-in-web-workers) process 256 KiB chunks. The client collects output in a `Blob` before sending and assembles the full ciphertext before decryption. It decrypts one message at a time in arrival order. The incoming transfer and messages waiting for decryption share a limit of 256 MiB plus 4,124 bytes for framing and padding.
 
 **Fragment format.** Each outgoing `fragment` command contains exactly these JSON fields.
 
@@ -108,17 +114,23 @@ When a write fills the AMQP buffer, the broker adapter keeps that publication an
 
 If the recipient is still deriving the key for this exchange, `bindCiphertextTransfer` holds the first fragment without acknowledging it. Cancellation or a change of exchange discards the waiting fragment. Once the key is ready, the client processes fragments in order and passes the complete ciphertext and IV to `onReceive` for local decryption. Acknowledgments cover receipt of ciphertext only.
 
-`onProgress` reports received bytes to the recipient and acknowledged bytes to the sender. The final acknowledgment completes `send` before the last progress callback runs. Aborting from that callback cannot undo delivery.
+**Progress.** Encryption and decryption count input bytes processed. During transfer, `onProgress` counts ciphertext bytes received by the recipient or acknowledged to the sender. While one message is decrypting, the next can arrive. The UI shows separate progress and cancellation controls for these operations. The final acknowledgment completes `send` before the last progress callback runs. Aborting from that callback cannot undo delivery.
 
 **Retries.** The sender waits for acknowledgment before advancing. It retries the same fragment after 5 and 10 seconds and cancels after 15 seconds. The server reuses the pending publication and resends the fragment if it has already reached the consumer. The recipient acknowledges a duplicate without appending it again. A retry after acknowledgment receives only the acknowledgment. The server times out a pending fragment after 20 seconds.
+
+Resending an unchanged draft starts a new transfer and encrypts the message again with a fresh IV where required. The client keeps the same message ID so a lost final acknowledgment cannot create a second copy in [local history](#45-local-message-history). Editing the draft or replacing the attachment starts a new message.
 
 **Cancellation.** Either participant can send `{"type":"cancel-transfer","exchangeId":"…","transferId":1,"direction":"outgoing"}`. Both receive a `transfer-cancelled` event with `exchangeId`, `transferId`, `direction`, and `reason`. Direction is relative to each client (`outgoing` or `incoming`).
 
 Cancellation discards the pending delivery and partial ciphertext for that direction. Leaving, closing the chat, or losing a session cancels transfers in both directions. Transfers cannot resume. After reconnecting, encrypt the message again with the new key and a fresh IV where applicable.
 
+If the sender leaves, the recipient finishes decrypting messages already received in full. Each queued message holds a private copy of its exchange key in memory. The recipient overwrites that copy when handing the message to the workers. Leaving the chat locally or closing the socket stops the workers and clears any queued copies.
+
 For a server cancellation, `send` rejects with `AbortError` for `cancelled`, `TimeoutError` for `timeout`, and `NetworkError` for `unavailable`.
 
 ### 4.3 Account Authentication
+
+The browser checks `GET /auth/me` on startup and after another tab signals an account change through `BroadcastChannel`. Signing in or out switches the current view and tells other tabs to refresh their session.
 
 PostgreSQL enforces unique logins in `veil.users`. Registration uses the asynchronous Node.js scrypt implementation with a fresh 16-byte salt, a 32-byte output, and the [OWASP scrypt parameters](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt) selected in [OQ-009](requirements.md#oq-009). The stored record contains the algorithm, cost parameters, salt, and hash. Verification compares the derived bytes with `timingSafeEqual`.
 
@@ -132,7 +144,7 @@ Protected REST endpoints resolve the cookie through `SessionService.currentUser`
 
 The [REST API](../README.md#contacts-and-chats) stores contact requests and accepted contacts in `veil.contacts`. Only the recipient can accept or reject a request. Creating a chat requires an accepted contact. The server records both users and the selected cipher, mode, and padding in `veil.chats`. Removing a contact prevents new chats between the two users until they reconnect as contacts. Existing chats stay open.
 
-The WebSocket handshake at `/ws/chats/:id` requires an `Origin` matching `WEB_ORIGIN` exactly and a valid session cookie for a participant in an open chat. The server allows one connection per account per chat and checks the session again before executing each command.
+Each browser tab connects to one selected chat at a time. Switching chats closes the previous socket and clears its session key and pending transfers. The WebSocket handshake at `/ws/chats/:id` requires an `Origin` matching `WEB_ORIGIN` exactly and a valid session cookie for a participant in an open chat. The server allows one connection per account per chat and checks the session again before executing each command.
 
 A single server instance tracks presence in memory. When a participant connects or disconnects, each connected client receives a JSON snapshot such as `{"type":"presence","chatId":"…","userIds":["…"],"exchangeId":null}`. The exchange ID is `null` while only one participant is connected. The server pings clients every 30 seconds and drops a connection if the previous ping is still unanswered.
 
@@ -147,6 +159,17 @@ A single server instance tracks presence in memory. When a participant connects 
 Send each command as a JSON text message. The limit is 65 KiB (66,560 bytes) for a [fragment](#42-encrypted-message-transfer) and 1 KiB for every other command. The server processes commands in arrival order and allows up to eight more to wait during a session check. A participant can still leave if the peer disconnects or rejoins during that check.
 
 The server reports a rejected command as `{"type":"error","code":"forbidden"}`. Other codes include `invalid_command`, `not_connected`, `stale_exchange`, and `already_sent`. Participants can rejoin with a valid session while the chat remains open. See [Session Key Establishment](#41-session-key-establishment) for the effect on chat keys.
+
+### 4.5 Local Message History
+
+The client saves outgoing messages after the final acknowledgment and incoming messages after decryption and frame validation. The `messages` store in IndexedDB (`veil-history`, version 1) holds text as strings and attachments, including images, as native `File` objects.
+
+The client previews PNG, JPEG, GIF, WebP, AVIF, and BMP images inline. The save action streams the file to the destination chosen through `showSaveFilePicker` when available. Other browsers use their regular download settings.
+
+- The key `[accountId, chatId, senderId, id]` keeps the first copy of each message. Two participants can use the same message ID without overwriting each other's records.
+- The `byChat` index orders records by `[accountId, chatId, createdAt, senderId, id]`. The client loads the newest 40 messages, displays them oldest first, and fetches earlier pages on demand.
+
+History belongs to the browser profile and origin. Account and chat IDs separate conversations in the UI. Veil stores history in plaintext, so anyone with access to the profile's site data can read it after sign-out. If storage is unavailable or full, the client reports the failure and keeps the message in the current view only.
 
 ## 5. Key Architectural Decisions
 

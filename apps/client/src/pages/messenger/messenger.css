@@ -1,0 +1,54 @@
+.messenger {
+  height: 100dvh; display: grid; grid-template-columns: clamp(320px, 27vw, 390px) minmax(0, 1fr);
+  overflow: hidden; background: #f2f7f5;
+}
+.directory { display: flex; flex-direction: column; background: white; border-right: 1px solid var(--line); min-height: 0; min-width: 0 }
+.masthead { padding: 24px 23px 22px; display: flex; align-items: center; justify-content: space-between }
+.masthead .brand { color: var(--ink); font-size: 27px }
+.masthead .brand img { width: 37px; padding: 4px; height: 37px; background: #0e3936; border-radius: 11px }
+.icon.create, .icon.send { color: white; background: var(--teal); border-radius: 12px }
+.icon.create:hover:enabled, .icon.send:hover:enabled { background: var(--hover); color: #fff }
+.tabs { display: flex; margin: 0 20px; border-radius: 13px; background: #eff4f2; padding: 4px }
+.tabs button { flex: 1; height: 37px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--muted); font-weight: 560; font-size: 13px; border-radius: 10px }
+.tabs button[aria-pressed=true] { background: #fff; box-shadow: 0 1px 5px #183f3420; color: var(--teal); font-weight: 650 }
+.count { min-width: 18px; background: var(--teal); color: white; font-size: 11px; border-radius: 15px }
+.search { margin: 17px 21px 9px; position: relative; display: flex; align-items: center }
+.search svg { position: absolute; color: var(--muted); left: 13px }
+.search input[type=search] { padding-left: 38px; height: 40px; font-size: 13px; border-color: var(--line); border-radius: 11px }
+.directory .notice { margin: 4px 15px }
+.directory-list { overflow-y: auto; min-height: 0; flex: 1; padding: 4px 12px 12px; scrollbar-width: thin }
+.directory-list h3 { font: 650 11px 'Inter Variable',sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .09em; margin: 17px 10px 7px }
+.person { display: flex; align-items: center; text-align: left; padding: 14px 11px; gap: 12px; width: 100%; min-width: 0 }
+.person-info { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 3px }
+.person-info strong, .person-info small { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.person-info strong { font-size: 15px; font-weight: 620 }
+.person-info button { display: flex; align-items: center; gap: 4px; font-size: 13px }
+.chat-link { border-radius: 14px; margin: 2px 0 }
+.chat-link > svg { color: #849794; margin-right: 6px }
+.chat-link:hover { background: var(--light) }
+.chat-link[aria-current=true] { background: var(--tint) }
+.chat-link[aria-current=true] > svg { color: var(--teal) }
+.request { border-radius: 14px; margin: 5px 0; background: #f5f8f7 }
+.request-actions { display: flex; padding: 0 12px 14px; gap: 8px }
+.request-actions button { flex: 1; min-height: 33px; font-size: 13px; border-radius: 8px }
+.profile { margin-top: auto; padding: 16px 22px; border-top: 1px solid var(--line) }
+.profile .avatar { width: 38px; height: 38px; font-size: 15px; color: #e8fff4; background: #124540 }
+.profile .person-info { gap: 0 }
+.profile strong { font-size: 14px }
+.empty-list { display: grid; gap: 8px; text-align: center; justify-items: center; margin: 32px 0; color: var(--muted); font-size: 13px }
+.empty-list svg { stroke-width: 1.4; color: #93aca7 }
+.empty-list strong { font-weight: 550 }
+.settings-row { display: grid; grid-template-columns: 1fr 1.3fr; gap: 13px }
+.empty-panel { display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 26px; text-align: center; background: radial-gradient(circle at center, #e7f4ee, transparent 58%) }
+.empty-panel h2 { font-size: clamp(24px, 2.3vw, 36px); font-weight: 730 }
+.empty-panel p { color: var(--muted); margin: 12px 0 25px; max-width: 310px; font-size: 15px }
+.empty-symbol { position: relative; width: 114px; height: 114px; display: grid; place-items: center; color: var(--teal); background: #cfebdf; border-radius: 50%; margin-bottom: 28px; box-shadow: 0 0 0 12px #ddf0e8 }
+.empty-symbol > svg { stroke-width: 1.25 }
+.empty-symbol span { display: grid; place-items: center; position: absolute; bottom: 7px; right: -2px; height: 39px; width: 39px; border-radius: 50%; color: white; background: #106653; border: 3px solid #e2f1e9 }
+@media(max-width:740px) {
+  .messenger { grid-template-columns: minmax(0,1fr) }
+  .directory { border: 0 }
+  .messenger.has-chat .directory, .empty-panel { display: none }
+  .masthead { padding: 16px 21px }
+  .search input[type=search] { font-size: 16px }
+}

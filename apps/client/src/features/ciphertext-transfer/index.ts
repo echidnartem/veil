@@ -7,6 +7,7 @@ const maxAttempts = 3;
 export interface TransferHandlers {
   onReceive(ciphertext: Blob, iv: Uint8Array<ArrayBuffer> | null): void;
   onProgress?(receivedBytes: number, totalBytes: number): void;
+  onIncomingCancel?(reason: string): void;
 }
 
 export interface SendOptions {
@@ -195,6 +196,7 @@ export function bindCiphertextTransfer(
     } catch {
       incoming = undefined;
       cancel(transferId, 'incoming');
+      handlers.onIncomingCancel?.('invalid_fragment');
       return;
     }
     if (complete) handlers.onReceive(complete, incoming.iv);
@@ -230,8 +232,10 @@ export function bindCiphertextTransfer(
     } else if (type === 'transfer-cancelled') {
       if (direction === 'outgoing' && transferId === outgoingId) outgoing?.stop(transferError(event.reason));
       if (direction === 'incoming' && (transferId === incomingId || (!incoming?.parts && transferId > incomingId))) {
+        const interrupted = !!incoming?.parts;
         incomingId = transferId;
         incoming = undefined;
+        if (interrupted) handlers.onIncomingCancel?.(String(event.reason));
       }
     }
   }

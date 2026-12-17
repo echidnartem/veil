@@ -34,6 +34,18 @@ after(async () => {
   await server?.close();
 });
 
+test('encrypted message frames preserve Unicode text and binary attachments across both ciphers and all modes', async () => {
+  await page.evaluate(() => window.fileTests.testMessageFrames());
+});
+
+test('CTR nonces and Random Delta steps stay distinct across messages and directions', async () => {
+  await page.evaluate(() => window.fileTests.testDirectionSeparation());
+});
+
+test('message frames enforce byte limits and reject malformed headers, lengths and UTF-8', async () => {
+  await page.evaluate(() => window.fileTests.testFrameValidation());
+});
+
 test('worker results match whole payloads across block and file chunk boundaries', async () => {
   await page.evaluate(() => window.fileTests.testCompatibility());
 });

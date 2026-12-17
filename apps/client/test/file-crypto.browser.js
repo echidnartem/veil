@@ -1,6 +1,8 @@
 import { createBlockCipher, decryptPayload, encryptPayload } from '@veil/crypto';
 
 import { decryptFile, encryptFile } from '../src/features/file-crypto/index.ts';
+import { createIvGenerator, transform } from '../src/widgets/conversation/crypto.ts';
+import { decodeMessage, encodeMessage } from '../src/widgets/conversation/frame.ts';
 
 const chunkSize = 256 * 1024;
 const key = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
@@ -22,6 +24,88 @@ function equalBytes(actual, expected, label) {
   check(actual.length === expected.length, `${label} length mismatch`);
   const mismatch = actual.findIndex((value, i) => value !== expected[i]);
   check(mismatch === -1, `${label} mismatch at byte ${mismatch}`);
+}
+
+export async function testMessageFrames() {
+  const text = '\uFEFFПривет, 世界 👋\n\0';
+  const bytes = fixture(257).fill(0, -2);
+  const file = new File([bytes], 'данные.bin', { type: 'application/octet-stream' });
+  const signal = new AbortController().signal;
+  for (const cipher of ['rc5', 'rc6']) {
+    for (const mode of ['ecb', 'cbc', 'pcbc', 'cfb', 'ofb', 'ctr', 'random-delta']) {
+      const padding = { ecb: 'zeros', cbc: 'pkcs7', pcbc: 'ansi-x923' }[mode] ?? null;
+      const chat = { cipher, mode, padding, creatorId: 'alice' };
+      const label = `${cipher}/${mode}`;
+      const iv = createIvGenerator(chat, 'alice')();
+      check((iv === null) === (mode === 'ecb'), `${label} IV`);
+      const content = padding ? { kind: 'file', file } : { kind: 'text', text };
+      const { frame, id } = encodeMessage(content);
+      let data = frame;
+      for (const decrypt of [false, true]) {
+        const size = data.size;
+        let processed = -1;
+        data = await transform(data, chat, key, iv, decrypt, signal, (done, total) => {
+          check(total === size && done >= processed && done <= total, `${label} progress`);
+          processed = done;
+        });
+        check(processed === size, `${label} missing final progress`);
+      }
+      const decoded = await decodeMessage(data);
+      check(decoded.id === id && decoded.content.kind === content.kind, `${label} metadata`);
+      if (content.kind === 'text') {
+        check(decoded.content.text === text, `${label} Unicode text`);
+      } else {
+        const result = decoded.content.file;
+        check(result.name === file.name && result.type === file.type, `${label} file metadata`);
+        equalBytes(new Uint8Array(await result.arrayBuffer()), bytes, label);
+      }
+    }
+  }
+}
+
+export function testDirectionSeparation() {
+  for (const cipher of ['rc5', 'rc6']) {
+    for (const mode of ['ctr', 'random-delta']) {
+      const seen = new Set();
+      for (const [direction, user] of ['alice', 'bob'].entries()) {
+        const next = createIvGenerator({ cipher, mode, creatorId: 'alice' }, user);
+        for (let i = 0; i < 8; i++) {
+          const iv = next();
+          check(iv.length === (cipher === 'rc5' ? 8 : 16), 'Wrong IV size');
+          const nonceOrStep = mode === 'ctr' ? iv.slice(0, -4) : iv.slice(iv.length / 2);
+          check(nonceOrStep[0] >>> 7 === direction, `${mode} used the wrong direction`);
+          check(!seen.has(nonceOrStep.join()), `${mode} reused a nonce or step`);
+          seen.add(nonceOrStep.join());
+          if (mode === 'ctr') check(iv.slice(-4).every((byte) => !byte), 'Nonzero initial counter');
+          else check(iv.at(-1) & 1, 'Random Delta step must be odd');
+        }
+      }
+    }
+  }
+}
+
+export async function testFrameValidation() {
+  const text = 'é'.repeat(32 * 1024);
+  const { frame } = encodeMessage({ kind: 'text', text });
+  check((await decodeMessage(frame)).content.text === text, '64 KiB UTF-8 text rejected');
+  // Reuse a single Blob without allocating a 256 MiB typed array.
+  const file = new File(Array(1024).fill(new Blob([new Uint8Array(chunkSize)])), 'limit.bin');
+  const attachment = encodeMessage({ kind: 'file', file });
+  check((await decodeMessage(attachment.frame)).content.file.size === file.size, '256 MiB file rejected');
+  const oversized = [
+    { kind: 'text', text: text + 'x' },
+    { kind: 'file', file: new File([file, 'x'], 'over.bin') },
+  ];
+  const limits = await Promise.allSettled(oversized.map(async (content) => encodeMessage(content)));
+  check(limits.every((result) => result.reason instanceof RangeError), 'Expected a size error');
+  const damaged = [
+    new Blob([Uint8Array.of(255), frame.slice(1)]),
+    new Blob([frame.slice(0, 4), '!', frame.slice(5)]),
+    frame.slice(0, -1),
+    new Blob([frame.slice(0, -1), Uint8Array.of(255)]),
+  ];
+  const results = await Promise.allSettled(damaged.map(decodeMessage));
+  check(results.every((result) => result.status === 'rejected'), 'Damaged frame accepted');
 }
 
 // Only small compatibility fixtures use an in-memory sink.

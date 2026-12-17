@@ -3,6 +3,8 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "build": "pnpm --filter @veil/crypto build && pnpm --filter @veil/client build && pnpm --filter @veil/server build",
+    "start": "pnpm --filter @veil/crypto build && pnpm --filter @veil/client build && pnpm --filter @veil/server start",
     "test": "pnpm --filter @veil/crypto test && pnpm --filter @veil/client typecheck && pnpm --filter @veil/server test",
     "test:browser": "pnpm --filter @veil/crypto build && pnpm --filter @veil/server build && pnpm --filter @veil/client test:browser"
   },
