@@ -105,7 +105,22 @@ Sign-in generates a random 32-byte token. The browser receives it in a host-only
 
 Protected REST endpoints resolve the cookie through `SessionService.currentUser`. Every lookup checks the eight-hour deadline in PostgreSQL. Activity does not extend it. Sign-in replaces the presented session and clears expired rows. The unique `rotated_from` column holds the previous token's digest so only one concurrent request can replace it. A conflicting request returns 409 without setting a cookie. Independent sign-ins use NULL and can coexist. Sign-out deletes the current session and clears the cookie. Other devices stay signed in.
 
-The planned WebSocket gateway will check the browser's `Origin` against `WEB_ORIGIN` and use the same cookie lookup at the handshake. It must recheck authorization for protected events and disconnect expired or revoked sessions. The server takes the user ID from the session.
+### 4.4 Chat Connections
+
+The [REST API](../README.md#contacts-and-chats) stores contact requests and accepted contacts in `veil.contacts`. Only the recipient can accept or reject a request. Creating a chat requires an accepted contact. The server records both users and the selected cipher, mode, and padding in `veil.chats`. Removing a contact prevents new chats between the two users until they reconnect as contacts. Existing chats stay open.
+
+The WebSocket handshake at `/ws/chats/:id` requires an `Origin` matching `WEB_ORIGIN` exactly and a valid session cookie for a participant in an open chat. The server allows one connection per account per chat and checks the session again before executing each command.
+
+A single server instance tracks presence in memory. When a participant connects or disconnects, each connected client receives a JSON snapshot such as `{"type":"presence","chatId":"…","userIds":["…"]}`. The server pings clients every 30 seconds and drops a connection if the previous ping is still unanswered.
+
+| Action | Effect | WebSocket close code |
+| --- | --- | --- |
+| Either participant sends `{"type":"leave"}` | The sender leaves the chat. | 1000 |
+| The account session expires, is replaced, or is revoked | All connections for that session close. | 4001 |
+| The creator sends `{"type":"disconnect","target":"<user UUID>"}` or uses `"both"` as the target | The selected participant or both participants disconnect. | 4002 |
+| Either participant calls `POST /chats/:id/close` | Both connections close and the chat permanently enters the `closed` state. | 4003 |
+
+Send one JSON command at a time, up to 1 KiB each. The server reports a rejected command as `{"type":"error","code":"forbidden"}`, `invalid_command`, or `not_connected`. Participants can rejoin with a valid session while the chat remains open. [OQ-004](requirements.md#oq-004) tracks how these transitions affect chat keys.
 
 ## 5. Key Architectural Decisions
 

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, UnauthorizedExcepti
 
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRateLimiter } from './auth-rate-limiter.js';
+import { normalizeLogin } from './login.js';
 import { hashPassword, verifyPassword } from './password.js';
 
 export interface User {
@@ -14,10 +15,7 @@ function credentials(body: unknown) {
     || typeof body.login !== 'string' || typeof body.password !== 'string') {
     throw new BadRequestException('Login and password are required');
   }
-  const login = body.login.trim().toLowerCase().normalize('NFC');
-  if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{2,31}$/u.test(login)) {
-    throw new BadRequestException('Invalid login');
-  }
+  const login = normalizeLogin(body.login);
   const password = body.password;
   if (!password || [...password].length > 128 || /[\uD800-\uDFFF]/u.test(password)) {
     throw new BadRequestException('Invalid password');

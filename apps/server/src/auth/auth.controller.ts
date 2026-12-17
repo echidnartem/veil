@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import {
   Body,
   Controller,
@@ -6,38 +6,18 @@ import {
   Header,
   Headers,
   HttpCode,
-  Injectable,
   Ip,
   Post,
   Req,
   Res,
-  UnsupportedMediaTypeException,
   UseGuards,
-  type CanActivate,
-  type ExecutionContext,
 } from '@nestjs/common';
 
 import { AuthService } from './auth.service.js';
 import { SessionGuard, type AuthenticatedRequest } from './session.guard.js';
 import { SessionService } from './session.service.js';
 
-@Injectable()
-class AuthRequestGuard implements CanActivate {
-  constructor(private readonly sessions: SessionService) {}
-
-  canActivate(context: ExecutionContext): boolean {
-    const { headers, method } = context.switchToHttp().getRequest<IncomingMessage>();
-    if (headers.origin !== undefined && headers.origin !== this.sessions.origin) return false;
-    const type = headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
-    if (method === 'POST' && type && type !== 'application/json') {
-      throw new UnsupportedMediaTypeException('Use application/json');
-    }
-    return true;
-  }
-}
-
 @Controller('auth')
-@UseGuards(AuthRequestGuard)
 export class AuthController {
   constructor(
     private readonly auth: AuthService,

@@ -41,9 +41,29 @@ Registration and sign-in share limits of 30 attempts per IP address and 10 per n
 
 Serve the UI and API on the same origin or proxy API requests through the UI server. When a browser supplies an `Origin` header, it must match `WEB_ORIGIN` exactly. This defaults to `http://127.0.0.1` with the configured server port. HTTP is allowed only when both `HOST` and the web origin use loopback. For other deployments, serve the application over HTTPS and set `WEB_ORIGIN` to its public HTTPS origin.
 
+### Contacts and chats
+
+All endpoints below require the session cookie. Send request bodies as JSON.
+
+| Endpoint | Success |
+| --- | --- |
+| `POST /contacts/requests` with `{ login }` | 201 with `{ id, sender, recipient }` |
+| `GET /contacts/requests` | 200 with incoming and outgoing pending requests |
+| `POST /contacts/requests/:id/accept` or `POST /contacts/requests/:id/reject` | 204 for the recipient |
+| `GET /contacts` | 200 with accepted contacts as `{ id, login }` |
+| `DELETE /contacts/:userId` | 204 after removing the contact for both users |
+| `POST /chats` with `{ contactId, cipher, mode, padding? }` | 201 with the new chat |
+| `GET /chats` | 200 with the signed-in user's open chats |
+| `GET /chats/:id` | 200 with chat details for either participant, even after closure |
+| `POST /chats/:id/close` | 200 with the permanently closed chat |
+
+Use the user ID from `GET /contacts` as `contactId`. For either `rc5` or `rc6`, follow the [mode and padding rules](docs/cryptography.md#7-mode-and-padding-compatibility). Select `zeros`, `ansi-x923`, `pkcs7`, or `iso10126` for `ecb`, `cbc`, and `pcbc`. Omit `padding` for `cfb`, `ofb`, `ctr`, and `random-delta`. The server returns `padding: null` for those modes.
+
+Connect to [`/ws/chats/:id`](docs/architecture.md#44-chat-connections) for presence and disconnect events. Key exchange and encrypted message delivery are still planned.
+
 ### Tests
 
-The server smoke test starts an isolated PostgreSQL instance on a free local port and removes it afterwards. Install PostgreSQL locally and put `initdb` and `pg_ctl` on `PATH` or set `PG_BIN` to their directory. On Windows the test also checks the standard PostgreSQL installation directory. The test runs independently of Compose and the development database.
+The server integration tests exercise registration, contact requests, chats, and WebSocket connections against an isolated PostgreSQL instance. The suite starts it on a free local port and removes it afterwards. Install PostgreSQL locally and put `initdb` and `pg_ctl` on `PATH` or set `PG_BIN` to their directory. On Windows the suite also checks the standard PostgreSQL installation directory. The tests run independently of Compose and the development database.
 
 ```sh
 pnpm test

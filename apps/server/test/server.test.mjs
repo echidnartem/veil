@@ -10,7 +10,18 @@ import { AuthRateLimiter } from '../dist/auth/auth-rate-limiter.js';
 import { databaseUrl, serverHost, serverPort, webOrigin } from '../dist/config.js';
 import { DatabaseService } from '../dist/database/database.service.js';
 import { testAuthentication } from './auth.mjs';
+import { testMessaging } from './messaging.mjs';
 import { startPostgres } from './postgres.mjs';
+
+async function withServer(run) {
+  const app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
+  try {
+    await app.listen(0, '127.0.0.1');
+    await run(await app.getUrl(), app);
+  } finally {
+    await app.close();
+  }
+}
 
 test('server configuration validates the database URL and HTTP port', () => {
   const url = 'postgresql://localhost:5432/veil';
@@ -81,9 +92,7 @@ test('server integration with a fresh PostgreSQL database', async (t) => {
     execFileSync(process.execPath, ['dist/migrate.js'], { env, windowsHide: true });
   }
 
-  const app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
-  try {
-    await app.listen(0, '127.0.0.1');
+  await withServer(async (baseUrl, app) => {
     const { pool } = app.get(DatabaseService);
     const { rows } = await pool.query(`
       SELECT to_regnamespace('veil')::text AS schema, count(*)::int AS migrations
@@ -92,19 +101,21 @@ test('server integration with a fresh PostgreSQL database', async (t) => {
     const migrations = readdirSync('migrations').filter((name) => name.endsWith('.sql'));
     assert.deepEqual(rows, [{ schema: 'veil', migrations: migrations.length }]);
 
-    const baseUrl = await app.getUrl();
+    await testAuthentication(t, baseUrl, pool, app.get(AuthRateLimiter));
+  });
+
+  // Start with a fresh rate limiter while keeping the migrated database.
+  await withServer(async (baseUrl, app) => {
     const endpoint = new URL('/health', baseUrl);
     const up = await fetch(endpoint);
     assert.equal(up.status, 200);
     assert.deepEqual(await up.json(), { status: 'ok', database: 'up' });
 
-    await testAuthentication(t, baseUrl, pool, app.get(AuthRateLimiter));
+    await testMessaging(t, baseUrl, app.get(DatabaseService).pool);
 
     postgres.stop();
     const down = await fetch(endpoint);
     assert.equal(down.status, 503);
     assert.deepEqual(await down.json(), { status: 'error', database: 'down' });
-  } finally {
-    await app.close();
-  }
+  });
 });
